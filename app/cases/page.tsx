@@ -129,19 +129,29 @@ function ContractCreateModal({ open, onClose }: { open: boolean; onClose: () => 
 }
 
 export default function CasesPage() {
-  const { cases, clients, leads, installments, can, currentStaff, profile, superAdminFirmScope, deleteCase } = useStore();
+  const { cases, clients, leads, installments, workStaffNames, can, currentStaff, profile, superAdminFirmScope, deleteCase } = useStore();
   const globalSuperView = profile?.platformRole === "super_admin" && !superAdminFirmScope;
   const firmId = profile?.platformRole === "super_admin" ? superAdminFirmScope?.id : profile?.lawFirmId;
+  const canViewAllCases = can("cases.view_all");
   const [createOpen, setCreateOpen] = useState(false);
   const [detailCaseId, setDetailCaseId] = useState<string | null>(null);
   const [consultationCaseId, setConsultationCaseId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [staffFilter, setStaffFilter] = useState<StaffName | null>(null);
   const [typeFilter, setTypeFilter] = useState<CaseType | "전체">("전체");
   const [statusFilter, setStatusFilter] = useState<CaseStatus | "전체">("진행중");
   const [page, setPage] = useState(1);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const clientsById = useMemo(() => firstByKey(clients, (client) => client.id), [clients]);
   const installmentCountsByCase = useMemo(() => countByKey(installments, (item) => item.caseId), [installments]);
+  const scopedCases = useMemo(
+    () => canViewAllCases ? cases : cases.filter((record) => !!currentStaff && record.assignedStaff === currentStaff),
+    [canViewAllCases, cases, currentStaff]
+  );
+  const staffOptions = useMemo(() => Array.from(new Set([
+    ...(canViewAllCases ? workStaffNames : currentStaff ? [currentStaff] : []),
+    ...scopedCases.map((record) => record.assignedStaff),
+  ].filter(Boolean))), [canViewAllCases, workStaffNames, currentStaff, scopedCases]);
   const consultationLeads = useMemo(() => {
     const linked = new Map<string, string>();
     if (!can("db.view_consultation") || !can("cases.view")) return linked;
@@ -153,6 +163,10 @@ export default function CasesPage() {
     return linked;
   }, [cases, clientsById, leads, firmId, profile, can, currentStaff]);
   useEffect(() => { setConsultationCaseId(null); }, [profile?.id, firmId]);
+  useEffect(() => {
+    setStaffFilter(null);
+    setPage(1);
+  }, [profile?.id, firmId, currentStaff, canViewAllCases]);
   useEffect(() => {
     if (consultationCaseId && !consultationLeads.has(consultationCaseId)) setConsultationCaseId(null);
   }, [consultationCaseId, consultationLeads]);
@@ -172,10 +186,10 @@ export default function CasesPage() {
   }
 
   const rows = useMemo(() => {
-    const scopedCases = can("cases.view_all") ? cases : cases.filter((record) => !!currentStaff && record.assignedStaff === currentStaff);
     return scopedCases
       .map((c) => ({ c, client: clientsById.get(c.clientId) }))
       .filter(({ c, client }) => {
+        if (canViewAllCases && staffFilter !== null && c.assignedStaff !== staffFilter) return false;
         if (typeFilter !== "전체" && c.caseType !== typeFilter) return false;
         if (statusFilter !== "전체" && c.status !== statusFilter) return false;
         if (query.trim()) {
@@ -186,7 +200,7 @@ export default function CasesPage() {
         return true;
       })
       .sort((a, b) => (a.c.contractDate < b.c.contractDate ? 1 : -1));
-  }, [can, cases, clientsById, currentStaff, query, typeFilter, statusFilter]);
+  }, [scopedCases, clientsById, canViewAllCases, staffFilter, query, typeFilter, statusFilter]);
 
   const visibleRows = useMemo(() => pageRows(rows, page, 10), [rows, page]);
 
@@ -211,6 +225,35 @@ export default function CasesPage() {
           }}
           placeholder="의뢰인명 · 사건번호 · 연락처 검색"
         />
+        <div role="group" aria-label="담당자별 계약 조회" className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-semibold text-slate-500">담당자</span>
+          {canViewAllCases && <button
+            type="button"
+            aria-pressed={staffFilter === null}
+            onClick={() => {
+              setStaffFilter(null);
+              setPage(1);
+            }}
+            className={`h-8 rounded-md border px-3 text-xs font-semibold transition ${staffFilter === null ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+          >
+            전체
+          </button>}
+          {staffOptions.map((staff) => (
+            <button
+              key={staff}
+              type="button"
+              aria-pressed={!canViewAllCases || staffFilter === staff}
+              onClick={() => {
+                if (!canViewAllCases) return;
+                setStaffFilter(staffFilter === staff ? null : staff);
+                setPage(1);
+              }}
+              className={`h-8 rounded-md border px-3 text-xs font-semibold transition ${!canViewAllCases || staffFilter === staff ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+            >
+              {staff}
+            </button>
+          ))}
+        </div>
         <div className="flex flex-wrap gap-2">
           {TYPE_FILTERS.map((t) => (
             <button
