@@ -137,7 +137,8 @@ export function buildContractLedgerReport(source: ContractLedgerSource): Contrac
     });
   }
   rows.sort((a, b) => a.contractDate.localeCompare(b.contractDate) || a.staff.localeCompare(b.staff, "ko") || a.clientName.localeCompare(b.clientName, "ko"));
-  const staffNames = [...new Set([...source.staffNames, ...rows.map(row => row.staff)].filter(name => !!name?.trim()))];
+  const staffNames = [...new Set([...source.staffNames, ...rows.map(row => row.staff)].filter(name => !!name?.trim()))]
+    .sort((a, b) => a.localeCompare(b, "ko", { numeric: true }));
   const sheets: ContractLedgerSheet[] = source.manager
     ? [{ name: "전체", rows, staffNames }, ...staffNames.map(name => ({ name, rows: rows.filter(row => row.staff === name), staffNames: [name] }))]
     : [{ name: source.staffNames[0] || "본인", rows, staffNames: source.staffNames.slice(0, 1) }];

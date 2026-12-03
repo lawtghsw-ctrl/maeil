@@ -170,7 +170,7 @@ test('staff mode cannot export other assignees even if the source contains them,
   const names = (await api.buildContractLedgerWorkbook(source)).worksheets.map(sheet => sheet.name);
   assert.equal(new Set(names.map(name => name.toLowerCase())).size, names.length);
   assert.ok(names.every(name => name.length <= 31 && name.length > 0 && !/[\\/*?:\[\]]/.test(name)));
-  assert.equal(names[0], '전체'); assert.ok(names.includes('전체 (2)')); assert.ok(names.includes('sam (2)'));
+  assert.equal(names[0], '전체'); assert.ok(names.includes('전체 (2)')); assert.ok(names.some(name => /^sam \(2\)$/i.test(name)));
 });
 
 test('saved XLSX preserves source typography and conditional formatting, contains no template records and keeps untrusted strings literal', async () => {
@@ -210,4 +210,10 @@ test('empty period retains the requested whole-firm and zero-activity employee t
     assert.equal(sheet.getCell('A14').value, null); assert.equal(sheet.autoFilter, 'A13:S14');
     for (const column of ['H', 'K', 'L', 'M', 'N', 'O', 'P', 'Q']) assert.equal(value(sheet.getCell(`${column}4`)), 0);
   }
+});
+
+test('employee tabs use natural name order independently of database profile IDs', () => {
+  const api = load(), { source } = fixture();
+  source.staffNames = ['TEST6', 'TEST3', 'TEST1', 'TEST5', 'TEST2', 'TEST4'];
+  assert.deepEqual(api.buildContractLedgerReport(source).sheets.map(sheet => sheet.name), ['전체', 'TEST1', 'TEST2', 'TEST3', 'TEST4', 'TEST5', 'TEST6']);
 });
