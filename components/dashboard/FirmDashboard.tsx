@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AlertTriangle, CalendarClock, CheckCircle2, CircleDollarSign, FileSignature, PhoneCall, PhoneMissed, UserPlus } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { firstByKey } from "@/lib/list-indexes";
-import { ownDashboardCalendarData } from "@/lib/dashboard-calendar";
+import { dashboardCalendarData } from "@/lib/dashboard-calendar";
 import { isReceiptStatus, installmentRemainingAmount } from "@/lib/installment-payment";
 import { DB_LEAD_DEFAULT_STAGE_BY_STATUS, type DbLead } from "@/lib/types";
 import { checkCallWarning, dailyContactThreshold, checkPeriodicContactWarning, kstDateStr } from "@/lib/consultation";
@@ -42,11 +42,11 @@ function settingsForFirm(map:Record<string,ManagementSettings>,firmId?:string,fa
 
 export default function FirmDashboard(){
   const {clients,cases,installments,scheduleItems,leads,isAdmin,currentStaff,can,profile,superAdminFirmScope,workStaffNames,firmDirectory}=useStore();
-  const calendarData=useMemo(()=>ownDashboardCalendarData(profile,{cases,clients,installments,scheduleItems}),[profile,cases,clients,installments,scheduleItems]);
+  const calendarData=useMemo(()=>dashboardCalendarData(profile,{cases,clients,installments,scheduleItems},superAdminFirmScope),[profile,cases,clients,installments,scheduleItems,superAdminFirmScope]);
   const caseById=useMemo(()=>firstByKey(calendarData.cases,c=>c.id),[calendarData.cases]);
   const clientById=useMemo(()=>firstByKey(calendarData.clients,client=>client.id),[calendarData.clients]);
   const calendarCaseByClient=useMemo(()=>firstByKey(calendarData.cases,c=>c.clientId),[calendarData.cases]);
-  const calendarScope=JSON.stringify([profile?.id,profile?.lawFirmId,profile?.staffName,profile?.displayName,profile?.isActive]);
+  const calendarScope=JSON.stringify([profile?.id,profile?.lawFirmId,profile?.staffName,profile?.displayName,profile?.isActive,profile?.role,profile?.platformRole,superAdminFirmScope?.id]);
   const manager=isManagerProfile(profile);const {globalSuperView,effectiveFirmId,activeSettings,settingsByFirm,loading:settingsLoading,error:settingsError}=useManagementSettings(profile,superAdminFirmScope,workStaffNames);
   const init=monthRange();const[start,setStart]=useState(init.start);const[end,setEnd]=useState(init.end);const[paymentMonth,setPaymentMonth]=useState(init.start.slice(0,7));const[hearingMonth,setHearingMonth]=useState(init.start.slice(0,7));const today=kstDateStr();
   const supply=useFirmSupply(effectiveFirmId,start,end,manager);
@@ -100,7 +100,7 @@ export default function FirmDashboard(){
   const overdue=installments.filter(i=>i.status==="연체"||i.status==="실패");
   const paymentItems=useMemo<CalendarItem[]>(()=>calendarData.installments.filter(i=>i.dueDate.startsWith(paymentMonth)).map(i=>{const c=caseById.get(i.caseId);const client=c?clientById.get(c.clientId):undefined;return{id:i.id,date:i.dueDate,label:client?.name??"-",href:c&&can("cases.view")?`/cases/${encodeURIComponent(c.id)}`:undefined,sub:can("dashboard.finance")?`${i.seq===1?"계약금":`${i.seq-1}회차`} · ${i.status==="선납부"?`선납 ${fmtWon(actualPayment(i))} · 잔여 ${fmtWon(installmentRemainingAmount(i))}`:fmtWon(i.amount)}`:(i.seq===1?"계약금":`${i.seq-1}회차`),done:i.status==="완료"||(i.status==="선납부"&&actualPayment(i)>0&&installmentRemainingAmount(i)===0),status:i.status,amount:can("dashboard.finance")?(i.status==="선납부"?installmentRemainingAmount(i):i.amount):0}}),[calendarData.installments,paymentMonth,caseById,clientById,can]);
   const paymentSummary=useMemo(()=>{const rows=calendarData.installments.filter(i=>i.dueDate.startsWith(paymentMonth));const done=rows.filter(i=>isReceiptStatus(i.status)).reduce((s,i)=>s+actualPayment(i),0);const expected=rows.filter(i=>i.status!=="완료").reduce((s,i)=>s+(i.status==="선납부"?installmentRemainingAmount(i):i.amount),0);return{paid:done,expected,total:done+expected}},[calendarData.installments,paymentMonth]);
-  const hearingItems=useMemo<CalendarItem[]>(()=>calendarData.scheduleItems.filter(s=>s.date.startsWith(hearingMonth)).map(s=>{const c=s.caseId?caseById.get(s.caseId):s.clientId?calendarCaseByClient.get(s.clientId):undefined;const client=clientById.get(c?.clientId??s.clientId??"");return{id:s.id,date:s.date,label:client?.name??"-",href:c&&can("cases.view")?`/cases/${encodeURIComponent(c.id)}`:undefined,sub:`${s.type} · ${s.title}`,done:s.done,amount:0}}),[calendarData.scheduleItems,hearingMonth,caseById,clientById,calendarCaseByClient,can]);
+  const hearingItems=useMemo<CalendarItem[]>(()=>calendarData.scheduleItems.filter(s=>s.date.startsWith(hearingMonth)).map(s=>{const linked=s.caseId?caseById.get(s.caseId):s.clientId?calendarCaseByClient.get(s.clientId):undefined;const c=linked?._lawFirmId===s._lawFirmId&&(!s.clientId||linked?.clientId===s.clientId)?linked:undefined;const candidate=clientById.get(c?.clientId??s.clientId??"");const client=candidate?._lawFirmId===s._lawFirmId?candidate:undefined;return{id:s.id,date:s.date,label:client?.name??"-",href:c&&can("cases.view")?`/cases/${encodeURIComponent(c.id)}`:undefined,sub:`${s.type} · ${s.title}`,done:s.done,amount:0}}),[calendarData.scheduleItems,hearingMonth,caseById,clientById,calendarCaseByClient,can]);
 
   const topCards=[[UserPlus,"당일신규 DB",top.newToday,"문자인사 완료"],[PhoneMissed,"컨택 필요 DB",top.contact,"단계별 컨택 대상"],[CalendarClock,"재통화약속 DB",top.recall,"예약 일정"],[PhoneCall,"상담중 DB",top.consulting,"현재 상담 단계"],[CheckCircle2,"상담완료 DB",top.completed,"후속 단계 포함"],[FileSignature,"전체 수임 · 계약일",periodCases.length,can("dashboard.finance")?`${fmtWon(contractSales)} · 계약일 기준`:"계약일 기준"]] as const;
 

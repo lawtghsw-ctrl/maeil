@@ -67,8 +67,8 @@ function harness(options = {}) {
   return { state, load };
 }
 
-test('signed-in assignment restricts installments, appointments and summaries even for administrators and all-view staff', async () => {
-  for (const role of ['staff', 'firm_admin', 'super_admin']) {
+test('all-view staff still see only personal assignments regardless of a staff selector or firm scope', async () => {
+  for (const role of ['staff']) {
     const h = harness({ profile: { role: role === 'staff' ? 'staff' : 'admin', platformRole: role }, currentStaff: '타인', superAdminFirmScope: { id: 'firm-b', name: '다른 로펌' } });
     const before = JSON.stringify(h.state), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
     let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
@@ -88,8 +88,54 @@ test('signed-in assignment restricts installments, appointments and summaries ev
   }
 });
 
+test('firm administrators and scoped super administrators see every assignee in the authorized firm, including unlinked notices', async () => {
+  for (const options of [
+    { profile: { role: 'admin', platformRole: 'firm_admin', staffName: '', displayName: '', lawFirmId: 'firm-a' }, superAdminFirmScope: { id: 'firm-b' } },
+    { profile: { role: 'admin', platformRole: 'super_admin', staffName: '', displayName: '', lawFirmId: undefined }, superAdminFirmScope: { id: 'firm-a' } },
+    { profile: { role: 'admin', platformRole: undefined, staffName: '', displayName: '', lawFirmId: 'firm-a' } },
+  ]) {
+    const h = harness(options), before = JSON.stringify(h.state), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+    let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+    try {
+      const [payments, schedule] = tree.root.findAllByType('calendar');
+      assert.deepEqual(Array.from(payments.props.items, item => item.id), ['paid', 'early', 'expected', 'other-payment']);
+      assert.deepEqual({ ...payments.props.summary }, { paid: 150, expected: 9450, total: 9600 });
+      assert.equal(schedule.props.items.length, 7);
+      assert.ok(schedule.props.items.some(item => item.id === 'other-schedule' && item.href === '/cases/other-case'));
+      const unlinked = schedule.props.items.find(item => item.id === 'unowned');
+      assert.equal(unlinked.label, '-'); assert.equal(unlinked.href, undefined);
+      assert.ok(!schedule.props.items.some(item => item.id === 'foreign-schedule'));
+      assert.equal(JSON.stringify(h.state), before);
+    } finally { act(() => tree.unmount()); }
+  }
+});
+
+test('global super administrators need no firm assignment and scope changes cannot join data from another firm', async () => {
+  const h = harness({ profile: { role: 'admin', platformRole: 'super_admin', staffName: undefined, displayName: '', lawFirmId: undefined } });
+  const select = h.load('lib/dashboard-calendar.ts').dashboardCalendarData;
+  const global = select(h.state.profile, h.state);
+  assert.deepEqual(Array.from(global.installments, item => item.id), ['paid', 'early', 'expected', 'other-payment', 'foreign-payment']);
+  assert.equal(global.scheduleItems.length, 8);
+  const Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+  let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+  try {
+    h.state.superAdminFirmScope = { id: 'firm-b' };
+    await act(async () => tree.update(React.createElement(Component)));
+    const [payments, schedule] = tree.root.findAllByType('calendar');
+    assert.deepEqual(Array.from(payments.props.items, item => item.id), ['foreign-payment']);
+    assert.equal(payments.props.items[0].href, '/cases/foreign-case');
+    assert.equal(payments.props.summary.paid, 7000);
+    assert.deepEqual(Array.from(schedule.props.items, item => item.id), ['foreign-schedule']);
+    assert.equal(schedule.props.items[0].href, undefined);
+    assert.equal(schedule.props.items[0].label, '-');
+    h.state.superAdminFirmScope = { id: 'no-data' };
+    await act(async () => tree.update(React.createElement(Component)));
+    assert.ok(tree.root.findAllByType('calendar').every(calendar => calendar.props.items.length === 0));
+  } finally { act(() => tree.unmount()); }
+});
+
 test('missing identity, inactive account, unknown owner and other-firm data fail closed', () => {
-  const h = harness(), select = h.load('lib/dashboard-calendar.ts').ownDashboardCalendarData;
+  const h = harness(), select = h.load('lib/dashboard-calendar.ts').dashboardCalendarData;
   for (const p of [null, { ...profile, isActive: false }, { ...profile, lawFirmId: undefined }, { ...profile, staffName: '', displayName: '' }, { ...profile, staffName: '전체' }, { ...profile, id: '' }]) {
     const result = select(p, fixture());
     assert.equal(result.cases.length, 0); assert.equal(result.installments.length, 0); assert.equal(result.scheduleItems.length, 0);
