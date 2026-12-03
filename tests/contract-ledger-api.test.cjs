@@ -69,11 +69,14 @@ function harness(options = {}) {
     return module.exports;
   }
   const route = load('app/api/cases/ledger/route.ts');
-  return { row, tables, queries, permissions, post: (body = { start: '2026-12-01', end: '2026-12-31', firmId: 'firm-1' }) => route.POST({ json: async () => body }) };
+  return { row, tables, queries, permissions,
+    report: source => load('lib/contract-ledger.ts').buildContractLedgerReport(source),
+    post: (body = { start: '2026-12-01', end: '2026-12-31', firmId: 'firm-1' }) => route.POST({ json: async () => body }),
+  };
 }
 
-test('staff export enforces own contracts even with view_all, includes older contracts, and preserves cumulative actual receipts', async () => {
-  const h = harness(), result = await h.post();
+test('staff without view_all export only own contracts, including older contracts and cumulative completed receipts', async () => {
+  const h = harness({ permissions: { 'cases.view_all': false } }), result = await h.post();
   assert.equal(result.status, 200); assert.equal(result.headers['Cache-Control'], 'private, no-store');
   assert.equal(result.body.manager, false); assert.deepEqual(result.body.staffNames, ['직원 A']);
   assert.deepEqual(result.body.cases.map(row => row.id), ['case-a']);
@@ -83,6 +86,45 @@ test('staff export enforces own contracts even with view_all, includes older con
   assert.equal(h.queries.some(query => query.table === 'profiles'), false, 'staff do not receive other employee names');
   const spoof = await h.post({ start: '2026-12-01', end: '2026-12-31', firmId: 'firm-1', staff: '직원 B', manager: true });
   assert.deepEqual(spoof.body.cases.map(row => row.id), ['case-a']);
+});
+
+test('staff with fresh view_all permission receive all firm contracts, linked clients, completed payments and employee sheet names', async () => {
+  const h = harness();
+  h.tables.app_cases.push(h.row('foreign-case', { clientId: 'foreign-client', assignedStaff: '외부 직원' }, 'foreign-firm'));
+  h.tables.app_clients.push(h.row('foreign-client', { name: '외부 합성 고객' }, 'foreign-firm'));
+  h.tables.app_installments.push(h.row('foreign-payment', { caseId: 'foreign-case', status: '완료', actualPaidAmount: 999999, paidDate: '2026-12-01' }, 'foreign-firm'));
+  h.tables.profiles.push({ id: 'foreign-staff', law_firm_id: 'foreign-firm', staff_name: '외부 직원', role: 'staff', platform_role: 'staff', is_work_staff: true });
+  const result = await h.post();
+  assert.equal(result.status, 200); assert.equal(result.body.manager, true);
+  assert.deepEqual(result.body.cases.map(row => row.id), ['case-a', 'case-b']);
+  assert.deepEqual(result.body.clients.map(row => row.id), ['client-a', 'client-b']);
+  assert.deepEqual(result.body.installments.map(row => row.id).sort(), ['payment-a', 'payment-b', 'payment-before', 'payment-undated', 'payment-unknown'].sort());
+  assert.deepEqual(result.body.staffNames, ['직원 A', '직원 B', '퇴사 직원']);
+  assert.equal(h.queries.some(query => query.table === 'profiles'), true);
+  assert.ok(result.body.cases.every(row => row._lawFirmId === 'firm-1'));
+  const report = h.report(result.body);
+  assert.deepEqual(Array.from(report.sheets, sheet => sheet.name), ['전체', '직원 A', '직원 B', '퇴사 직원']);
+  assert.deepEqual(Array.from(report.sheets[0].rows, row => row.clientName), ['합성 고객 A', '합성 고객 B']);
+  assert.equal(report.sheets.find(sheet => sheet.name === '직원 B').rows[0].clientName, '합성 고객 B');
+  assert.equal(report.sheets.find(sheet => sheet.name === '퇴사 직원').rows.length, 0);
+  const unnamed = await harness({ profile: { staff_name: '', display_name: '' } }).post();
+  assert.equal(unnamed.status, 200); assert.equal(unnamed.body.manager, true); assert.equal(unnamed.body.cases.length, 2);
+  assert.equal((await harness({ profile: { staff_name: '', display_name: '' }, permissions: { 'cases.view_all': false } }).post()).status, 403);
+});
+
+test('fresh view_all revocation immediately restores own-only scope and request flags cannot re-enable it', async () => {
+  const h = harness();
+  const wide = await h.post(); assert.equal(wide.body.manager, true); assert.equal(wide.body.cases.length, 2);
+  const directoryReads = h.queries.filter(query => query.table === 'profiles').length;
+  h.permissions['cases.view_all'] = false;
+  const own = await h.post({ start: '2026-12-01', end: '2026-12-31', firmId: 'firm-1', manager: true, canViewAllCases: true, permissions: { 'cases.view_all': true }, staff: '직원 B' });
+  assert.equal(own.status, 200); assert.equal(own.body.manager, false);
+  assert.deepEqual(own.body.cases.map(row => row.id), ['case-a']); assert.deepEqual(own.body.clients.map(row => row.id), ['client-a']);
+  assert.ok(own.body.installments.every(row => row.caseId === 'case-a')); assert.deepEqual(own.body.staffNames, ['직원 A']);
+  assert.deepEqual(Array.from(h.report(own.body).sheets, sheet => sheet.name), ['직원 A']);
+  assert.equal(h.queries.filter(query => query.table === 'profiles').length, directoryReads);
+  h.permissions['cases.view_all'] = 'true';
+  assert.equal((await h.post()).body.manager, false, 'only an exact boolean grants whole-firm download');
 });
 
 test('ledger source includes only exact completed installments through the cutoff and retains unknown actuals without scheduled fallback', async () => {
@@ -130,12 +172,25 @@ test('firm boundaries, current finance rights, valid dates and fresh profile rea
   assert.equal((await harness({ profile: { platform_role: 'super_admin', role: 'admin', law_firm_id: null } }).post({ start: '2026-12-01', end: '2026-12-31' })).status, 400);
 });
 
-test('writing staff retain the post-consultation case-link restriction before the own-staff export filter', async () => {
-  const h = harness({ permissions: { 'staff.writer': true, 'cases.view': false, 'cases.view_finance': false } });
+test('writing staff include other assignees allowed by their preset while consultation and unrelated links stay excluded', async () => {
+  const h = harness({ permissions: { 'staff.writer': true, 'cases.view': false, 'cases.view_finance': false, 'cases.view_all': false } });
   h.tables.app_cases[0].data.fromLeadId = 'lead-a'; h.tables.app_clients[0].data.fromLeadId = 'lead-a';
-  h.tables.app_cases[1].data.assignedStaff = '직원 A'; h.tables.app_cases[1].data.fromLeadId = 'lead-b'; h.tables.app_clients[1].data.fromLeadId = 'lead-b';
-  h.tables.app_leads = [h.row('lead-a', { detailStage: '착수금착수', status: '계약진행중', convertedCaseId: 'case-a' }), h.row('lead-b', { detailStage: '상담', status: '상담중', convertedCaseId: 'case-b' })];
+  h.tables.app_cases[1].data.fromLeadId = 'lead-b'; h.tables.app_clients[1].data.fromLeadId = 'lead-b';
+  h.tables.app_cases.push(h.row('case-c', { clientId: 'client-c', assignedStaff: '직원 B', fromLeadId: 'lead-c', contractDate: '2026-11-01', contractAmount: 2000000 }));
+  h.tables.app_clients.push(h.row('client-c', { name: '허용 단계 합성 고객', fromLeadId: 'lead-c' }));
+  h.tables.app_installments.push(h.row('payment-c', { caseId: 'case-c', status: '완료', actualPaidAmount: 100000, paidDate: '2026-12-02' }));
+  h.tables.app_leads = [
+    h.row('lead-a', { detailStage: '착수금착수', status: '계약진행중', convertedCaseId: 'case-a' }),
+    h.row('lead-b', { detailStage: '상담', status: '상담중', convertedCaseId: 'case-b' }),
+    h.row('lead-c', { detailStage: '1차 서류완료', status: '계약진행중', convertedCaseId: 'case-c' }),
+  ];
   const result = await h.post(); assert.equal(result.status, 200);
-  assert.deepEqual(result.body.cases.map(row => row.id), ['case-a']); assert.deepEqual(result.body.clients.map(row => row.id), ['client-a']);
-  assert.ok(result.body.installments.every(row => row.caseId === 'case-a'));
+  assert.equal(result.body.manager, true);
+  assert.deepEqual(result.body.cases.map(row => row.id), ['case-a', 'case-c']); assert.deepEqual(result.body.clients.map(row => row.id), ['client-a', 'client-c']);
+  assert.ok(result.body.installments.every(row => ['case-a', 'case-c'].includes(row.caseId)));
+  assert.ok(result.body.installments.some(row => row.id === 'payment-c')); assert.ok(result.body.staffNames.includes('직원 B'));
+  const report = h.report(result.body);
+  assert.equal(report.sheets[0].name, '전체');
+  assert.deepEqual(Array.from(report.sheets[0].rows, row => row.clientName), ['합성 고객 A', '허용 단계 합성 고객']);
+  assert.equal(report.sheets.find(sheet => sheet.name === '직원 B').rows.length, 1);
 });

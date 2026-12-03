@@ -38,6 +38,7 @@ export async function POST(request: NextRequest) {
     if (accountError || !account) throw new Error("FORBIDDEN");
     const permissions = (account.permissions ?? {}) as PermissionMap;
     const writer = isWritingStaff({ ...profile, permissions });
+    const canViewAllCases = manager || (writer ? writingPermission("cases.view_all") : permissions["cases.view_all"] === true);
     if (!manager && !(writer ? writingPermission("cases.view") && writingPermission("cases.view_finance")
       : permissions["cases.view"] === true && permissions["cases.view_finance"] === true)) throw new Error("FORBIDDEN");
 
@@ -45,7 +46,7 @@ export async function POST(request: NextRequest) {
     const ownStaff = String(profile.staff_name || profile.display_name || "").trim();
     const firmId = manager ? resolvePerformanceFirmId(profile, requestedFirm) : profile.law_firm_id;
     if (!firmId) throw new Error("NO_FIRM");
-    if (!manager && ((requestedFirm && requestedFirm !== firmId) || !ownStaff)) throw new Error("FORBIDDEN");
+    if (!manager && ((requestedFirm && requestedFirm !== firmId) || (!canViewAllCases && !ownStaff))) throw new Error("FORBIDDEN");
     const { data: firm, error: firmError } = await admin.from("law_firms").select("id,name,status").eq("id", firmId).maybeSingle();
     if (firmError || !firm || firm.id !== firmId) throw new Error("NO_FIRM");
     if (profile.platform_role !== "super_admin" && firm.status !== "active") throw new Error("FIRM_SUSPENDED");
@@ -54,7 +55,7 @@ export async function POST(request: NextRequest) {
       readFirmRows(admin, "app_cases", firmId, "id,data,law_firm_id"),
       readFirmRows(admin, "app_clients", firmId, "id,data,law_firm_id"),
       readFirmRows(admin, "app_installments", firmId, "id,data,law_firm_id"),
-      manager ? readFirmRows(admin, "profiles", firmId, "id,law_firm_id,staff_name,display_name,role,platform_role,is_work_staff") : Promise.resolve([]),
+      canViewAllCases ? readFirmRows(admin, "profiles", firmId, "id,law_firm_id,staff_name,display_name,role,platform_role,is_work_staff") : Promise.resolve([]),
       writer ? readFirmRows(admin, "app_leads", firmId, "id,data,law_firm_id") : Promise.resolve([]),
     ]);
     const allCases = entities<CaseRecord>(caseRows, firmId, firm.name);
@@ -66,7 +67,7 @@ export async function POST(request: NextRequest) {
     }, firmId) : { cases: allCases, clients: allClients, installments: allInstallments };
     // The workbook selects the receipt-date cohort. Old contracts must remain
     // available when they receive money during the requested period.
-    const cases = available.cases.filter(record => manager || record.assignedStaff === ownStaff);
+    const cases = available.cases.filter(record => canViewAllCases || record.assignedStaff === ownStaff);
     const caseIds = new Set(cases.map(record => record.id));
     const clientIds = new Set(cases.map(record => record.clientId));
     const clients = available.clients.filter(client => clientIds.has(client.id));
@@ -74,12 +75,12 @@ export async function POST(request: NextRequest) {
       const date = kstPerformanceDate(payment.paidDate);
       return caseIds.has(payment.caseId) && payment.status === "완료" && (!date || date <= end);
     });
-    const staffNames = manager ? Array.from(new Set([
+    const staffNames = canViewAllCases ? Array.from(new Set([
       ...staffRows.filter(row => row.platform_role !== "super_admin" && (row.role === "staff" || row.is_work_staff === true))
         .map(row => String(row.staff_name || row.display_name || "").trim()),
-      ...allCases.map(record => String(record.assignedStaff || "").trim()),
+      ...available.cases.map(record => String(record.assignedStaff || "").trim()),
     ].filter(Boolean))) : [ownStaff];
-    const source: ContractLedgerSource = { firmId, firmName: firm.name, start, end, manager, staffNames, cases, clients, installments };
+    const source: ContractLedgerSource = { firmId, firmName: firm.name, start, end, manager: canViewAllCases, staffNames, cases, clients, installments };
     return NextResponse.json(source, { headers });
   } catch (error) {
     const failure = platformError(error);

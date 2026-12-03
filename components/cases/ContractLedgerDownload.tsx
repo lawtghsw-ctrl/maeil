@@ -8,6 +8,7 @@ import { calendarDateParts } from "@/lib/calendar-date";
 import type { ContractLedgerSource } from "@/lib/contract-ledger";
 import { authJson } from "@/lib/platform/client";
 import { useStoreSession } from "@/lib/store";
+import { isWritingStaff } from "@/lib/writing-staff";
 
 function currentPeriod() {
   const today = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -18,8 +19,10 @@ export default function ContractLedgerDownload() {
   const { profile, currentStaff, can, superAdminFirmScope } = useStoreSession();
   const firmId = profile?.platformRole === "super_admin" ? superAdminFirmScope?.id : profile?.lawFirmId;
   const manager = profile?.platformRole === "super_admin" || profile?.platformRole === "firm_admin" || profile?.role === "admin";
+  const canViewAllCases = manager || can("cases.view_all");
+  const writer = isWritingStaff(profile);
   const allowed = !!profile?.isActive && !!firmId && can("cases.view") && can("cases.view_finance");
-  const scope = JSON.stringify([profile?.id, profile?.lawFirmId, firmId, profile?.role, profile?.platformRole, currentStaff, allowed]);
+  const scope = JSON.stringify([profile?.id, profile?.lawFirmId, firmId, profile?.role, profile?.platformRole, currentStaff, writer, canViewAllCases, allowed]);
   const [open, setOpen] = useState(false);
   const [period, setPeriod] = useState(currentPeriod);
   const [busy, setBusy] = useState(false);
@@ -55,7 +58,7 @@ export default function ContractLedgerDownload() {
         method: "POST", body: JSON.stringify({ ...period, firmId }), signal: request.signal,
       });
       if (!stillAllowed()) return;
-      if (source.firmId !== firmId || source.start !== period.start || source.end !== period.end) {
+      if (source.firmId !== firmId || source.start !== period.start || source.end !== period.end || source.manager !== canViewAllCases) {
         throw new Error("원장 조회 범위가 변경되었습니다. 다시 다운로드해주세요.");
       }
       const { downloadContractLedger } = await import("@/lib/contract-ledger-excel");
@@ -86,7 +89,7 @@ export default function ContractLedgerDownload() {
             <DateInput aria-label="원장 입금 종료일" className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" value={period.end} onValueChange={end => setPeriod(value => ({ ...value, end }))} disabled={busy} />
           </label>
         </div>
-        <p className="text-xs text-slate-500">{manager ? "전체와 직원별 원장을 각각의 시트로 다운로드합니다." : "본인 담당 계약의 입금내역만 다운로드합니다."}</p>
+        <p className="text-xs text-slate-500">{canViewAllCases ? "전체와 직원별 원장을 각각의 시트로 다운로드합니다." : "본인 담당 계약의 입금내역만 다운로드합니다."}</p>
         <p className="text-xs leading-5 text-slate-500">금액은 계약관리의 실납부금액 표시 기준을 따릅니다. 미수 경과일은 마지막 납부일부터 종료일까지 계산하며, 입금일이 없는 기록은 기간 집계에서 제외됩니다.</p>
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">

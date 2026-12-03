@@ -7,6 +7,7 @@ export interface ContractLedgerSource {
   firmName: string;
   start: string;
   end: string;
+  /** Whole-firm/employee-sheet layout, allowed for admins and cases.view_all staff. */
   manager: boolean;
   staffNames: string[];
   cases: CaseRecord[];

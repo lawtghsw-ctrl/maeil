@@ -87,6 +87,70 @@ test('download submits only period and firm, runs once, and gates workbook creat
   } finally { h.close(); }
 });
 
+test('staff with all-assignee permission download the whole-firm and employee sheets', async () => {
+  const allSource = { ...source, manager: true, staffNames: ['직원 A', '직원 B'] };
+  const h = harness({ permissions: { 'cases.view_all': true }, request: async () => allSource }); await h.mount(); await open(h);
+  try {
+    assert.match(text(h.tree.toJSON()), /전체와 직원별/);
+    assert.doesNotMatch(text(h.tree.toJSON()), /본인 담당 계약/);
+    await act(async () => button(h, '엑셀 다운로드').props.onClick());
+    assert.equal(h.downloads.length, 1); assert.equal(h.downloads[0].input, allSource);
+    assert.deepEqual(JSON.parse(h.requests[0].init.body), { start: '2026-12-01', end: '2026-12-03', firmId: 'firm-1' });
+  } finally { h.close(); }
+});
+
+test('all-assignee permission changes discard old responses and cancel in-progress file generation', async () => {
+  for (const initial of [true, false]) {
+    const pending = defer(), h = harness({ permissions: { 'cases.view_all': initial }, request: () => pending.promise }); await h.mount(); await open(h);
+    try {
+      await act(async () => button(h, '엑셀 다운로드').props.onClick());
+      h.permissions['cases.view_all'] = !initial; await h.refresh();
+      assert.equal(h.requests[0].init.signal.aborted, true);
+      await act(async () => pending.resolve({ ...source, manager: initial }));
+      assert.equal(h.downloads.length, 0);
+      await open(h);
+      assert.match(text(h.tree.toJSON()), initial ? /본인 담당 계약/ : /전체와 직원별/);
+    } finally { h.close(); }
+  }
+  const rendering = defer(); let guard;
+  const h = harness({ permissions: { 'cases.view_all': true }, request: async () => ({ ...source, manager: true }), download: async (_source, allowed) => { guard = allowed; await rendering.promise; } });
+  await h.mount(); await open(h);
+  try {
+    await act(async () => button(h, '엑셀 다운로드').props.onClick()); assert.equal(guard(), true);
+    h.permissions['cases.view_all'] = false; await h.refresh(); assert.equal(guard(), false);
+    await act(async () => rendering.resolve());
+    await open(h); assert.match(text(h.tree.toJSON()), /본인 담당 계약/);
+  } finally { h.close(); }
+});
+
+test('a response with a different assignee scope cannot produce a workbook', async () => {
+  for (const expected of [false, true]) {
+    const h = harness({ permissions: { 'cases.view_all': expected }, request: async () => ({ ...source, manager: !expected }) }); await h.mount(); await open(h);
+    try {
+      await act(async () => button(h, '엑셀 다운로드').props.onClick());
+      assert.equal(h.downloads.length, 0); assert.match(text(h.tree.toJSON()), /원장 조회 범위가 변경/);
+    } finally { h.close(); }
+  }
+});
+
+test('switching to writing staff discards the previous wider stage scope even when view_all stays enabled', async () => {
+  const pending = defer(), h = harness({ permissions: { 'cases.view_all': true }, request: () => pending.promise }); await h.mount(); await open(h);
+  const makeWriter = h => { h.state.profile = { ...h.state.profile, permissions: { 'staff.writer': true } }; };
+  try {
+    await act(async () => button(h, '엑셀 다운로드').props.onClick());
+    makeWriter(h); await h.refresh(); assert.equal(h.requests[0].init.signal.aborted, true);
+    await act(async () => pending.resolve({ ...source, manager: true })); assert.equal(h.downloads.length, 0);
+  } finally { h.close(); }
+  const rendering = defer(); let guard;
+  const active = harness({ permissions: { 'cases.view_all': true }, request: async () => ({ ...source, manager: true }), download: async (_source, allowed) => { guard = allowed; await rendering.promise; } });
+  await active.mount(); await open(active);
+  try {
+    await act(async () => button(active, '엑셀 다운로드').props.onClick()); assert.equal(guard(), true);
+    makeWriter(active); await active.refresh(); assert.equal(guard(), false);
+    await act(async () => rendering.resolve());
+  } finally { active.close(); }
+});
+
 test('invalid input and request errors preserve the date fields and never produce a workbook', async () => {
   const h = harness({ request: async () => { throw Error('합성 조회 실패'); } }); await h.mount(); await open(h);
   try {
