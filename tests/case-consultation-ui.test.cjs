@@ -50,6 +50,7 @@ function harness(options = {}) {
       if(name==='@/components/ui/DateInput')return {DateInput:host('input')};
       if(name==='@/components/ui/Badge')return {StatusBadge:({status})=>React.createElement('span',{},status)};
       if(name==='@/components/cases/CaseDetailPopup')return {CaseDetailPopup:()=>null};
+      if(name==='@/components/cases/ContractLedgerDownload')return {__esModule:true,default:()=>null};
       if(name==='@/components/ui/consultation/ConsultationModal')return {ConsultationModal:props=>{
         captures.modal=props;
         return options.realModal ? React.createElement(load('components/ui/consultation/ConsultationModal.tsx').ConsultationModal,props) : React.createElement('consultation-probe',props);

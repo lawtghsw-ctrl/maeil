@@ -12,6 +12,7 @@ import { fmtDate, fmtWon } from "@/lib/format";
 import { Plus, Trash2 } from "lucide-react";
 import { CaseDetailPopup } from "@/components/cases/CaseDetailPopup";
 import { CaseConsultationModal } from "@/components/cases/CaseConsultationModal";
+import ContractLedgerDownload from "@/components/cases/ContractLedgerDownload";
 import { caseConsultationLead } from "@/lib/case-consultation";
 import { countByKey, firstByKey } from "@/lib/list-indexes";
 import { canReadLeadForProfile } from "@/lib/writing-staff";
@@ -209,7 +210,10 @@ export default function CasesPage() {
       <PageHeader
         title="계약관리"
         description={`고객·계약 통합관리 · 현재 조회범위 ${rows.length}건 표시`}
-        action={can("cases.create") ? <Button onClick={() => setCreateOpen(true)}><Plus size={15} /> 계약 등록</Button> : undefined}
+        action={<div className="flex flex-wrap items-center gap-2">
+          <ContractLedgerDownload />
+          {can("cases.create") && <Button onClick={() => setCreateOpen(true)}><Plus size={15} /> 계약 등록</Button>}
+        </div>}
       />
 
       <Card className="mb-4 space-y-3 p-3">
