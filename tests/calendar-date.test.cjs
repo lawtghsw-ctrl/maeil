@@ -24,6 +24,7 @@ function harness() {
     const requireFile = name => {
       if (name === 'react') return React;
       if (name === 'react-dom') return { createPortal: children => children };
+      if (name === 'next/link') return { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) };
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
       if (name === '@/lib/utils') return { cn: (...values) => values.filter(Boolean).join(' ') };
       if (name === '@/lib/consultation') return { kstDateStr: () => '2026-10-18' };

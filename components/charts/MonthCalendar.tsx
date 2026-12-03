@@ -3,6 +3,7 @@
 // 도원 Admin(tg_m) app/(admin)/page.tsx의 MonthCalendar를 그대로 이식한 월간 일정 캘린더.
 // 날짜 칸에 마우스를 올리면 미리보기, 클릭하면 고정(pin) 팝업으로 해당 날짜의 항목을 보여줍니다.
 import { useState, type ChangeEvent, type MouseEvent } from "react";
+import Link from "next/link";
 import { CalendarDays } from "lucide-react";
 import { Card } from "@/components/ui/Primitives";
 import { fmtWon } from "@/lib/format";
@@ -25,6 +26,7 @@ export interface CalendarItem {
   id: string;
   date: string; // YYYY-MM-DD
   label: string;
+  href?: string;
   sub: string;
   done: boolean;
   status?: string;
@@ -34,7 +36,6 @@ export interface CalendarItem {
 
 interface DayPreview {
   date: string;
-  rows: CalendarItem[];
   top: number;
   left: number;
 }
@@ -64,7 +65,7 @@ export function MonthCalendar({
   const [hovered, setHovered] = useState<DayPreview | null>(null);
   const [pinned, setPinned] = useState<DayPreview | null>(null);
 
-  function previewPosition(e: MouseEvent<HTMLDivElement>, date: string, rows: CalendarItem[]): DayPreview {
+  function previewPosition(e: MouseEvent<HTMLElement>, date: string): DayPreview {
     const rect = e.currentTarget.getBoundingClientRect();
     const popupWidth = 280;
     const popupHeight = 258;
@@ -77,19 +78,23 @@ export function MonthCalendar({
     if (typeof window !== "undefined" && top + popupHeight > window.innerHeight - 10) {
       top = Math.max(10, window.innerHeight - popupHeight - 10);
     }
-    return { date, rows, top, left };
+    return { date, top, left };
   }
-  function showDay(e: MouseEvent<HTMLDivElement>, date: string, rows: CalendarItem[]) {
-    if (pinned || !rows.length) return;
-    setHovered(previewPosition(e, date, rows));
+  function showDay(e: MouseEvent<HTMLElement>, date: string, rows: CalendarItem[]) {
+    if ((pinned && active) || !rows.length) return;
+    setPinned(null);
+    setHovered(previewPosition(e, date));
   }
-  function pinDay(e: MouseEvent<HTMLDivElement>, date: string, rows: CalendarItem[]) {
+  function pinDay(e: MouseEvent<HTMLElement>, date: string, rows: CalendarItem[]) {
     if (!rows.length) return;
     e.stopPropagation();
     setHovered(null);
-    setPinned(previewPosition(e, date, rows));
+    setPinned(previewPosition(e, date));
   }
-  const active = pinned || hovered;
+  const preview = pinned || hovered;
+  const previewRows = preview?.date.startsWith(month) ? items.filter(item => item.date === preview.date) : [];
+  // A reassignment or scope refresh must also remove rows from an already pinned popup.
+  const active = preview && previewRows.length ? { ...preview, rows: previewRows } : null;
 
   return (
     <>
@@ -187,7 +192,7 @@ export function MonthCalendar({
                 key={`${d}-${i}`}
                 onMouseEnter={(e: MouseEvent<HTMLDivElement>) => d && showDay(e, d, rows)}
                 onMouseLeave={() => {
-                  if (!pinned) setHovered(null);
+                  if (!pinned || !active) setHovered(null);
                 }}
                 onClick={(e: MouseEvent<HTMLDivElement>) => d && pinDay(e, d, rows)}
                 className={`min-h-[96px] border-b border-r border-slate-100 p-1.5 sm:min-h-[112px] sm:p-2 ${
@@ -196,7 +201,7 @@ export function MonthCalendar({
               >
                 {d && (
                   <>
-                    <div className="text-xs font-bold text-slate-600">{Number(d.slice(-2))}</div>
+                    <button type="button" disabled={!rows.length} aria-label={`${d} 일정 ${rows.length}건 보기`} onClick={(e) => pinDay(e, d, rows)} className="text-xs font-bold text-slate-600 disabled:cursor-default">{Number(d.slice(-2))}</button>
                     <div className="mt-1.5 space-y-1.5">
                       {rows.slice(0, 3).map((x) => {
                         const rowClass = x.done
@@ -221,7 +226,7 @@ export function MonthCalendar({
                         );
                       })}
                       {rows.length > 3 && (
-                        <div className="px-1 text-[10px] font-semibold text-slate-500">+{rows.length - 3}건</div>
+                        <button type="button" onClick={(e) => pinDay(e, d, rows)} className="px-1 text-[10px] font-semibold text-slate-500">+{rows.length - 3}건</button>
                       )}
                     </div>
                   </>
@@ -232,15 +237,18 @@ export function MonthCalendar({
         </div>
       </Card>
 
-      {pinned && <div className="fixed inset-0 z-[90]" onClick={() => setPinned(null)} aria-hidden="true" />}
+      {pinned && active && <div className="fixed inset-0 z-[90]" onClick={() => setPinned(null)} aria-hidden="true" />}
 
       {active && (
         <div
+          role={pinned ? "dialog" : "tooltip"}
+          aria-label={`${title} ${active.date} 일정`}
           className={`fixed z-[100] w-[280px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl ${
             pinned ? "pointer-events-auto" : "pointer-events-none"
           }`}
           style={{ top: active.top, left: active.left }}
           onClick={(e: MouseEvent<HTMLDivElement>) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key === "Escape") { setPinned(null); setHovered(null); } }}
         >
           <div className="border-b border-slate-100 bg-slate-50 px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -258,7 +266,7 @@ export function MonthCalendar({
                 <div className="rounded-full bg-white px-2 py-0.5 text-[9px] font-bold text-slate-500 ring-1 ring-slate-200">
                   {active.rows.length}건
                 </div>
-                {pinned && <div className="text-[9px] font-semibold text-blue-600">고정됨</div>}
+                {pinned && <><div className="text-[9px] font-semibold text-blue-600">고정됨</div><button type="button" onClick={() => setPinned(null)} aria-label="고정 일정 닫기" className="px-1 text-xs font-bold text-slate-500">×</button></>}
               </div>
             </div>
             <div className="mt-0.5 text-[10px] text-slate-500">
@@ -279,7 +287,7 @@ export function MonthCalendar({
                 <div key={x.id} className={`rounded-lg border px-2.5 py-2 ${rowClass}`}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                      <div className="min-w-0 break-words text-[12px] font-bold leading-4">{x.label}</div>
+                      {pinned && x.href ? <Link href={x.href} prefetch={false} className="min-w-0 break-words text-[12px] font-bold leading-4 underline decoration-current/40 underline-offset-2 hover:text-blue-700">{x.label}</Link> : <div className="min-w-0 break-words text-[12px] font-bold leading-4">{x.label}</div>}
                       {x.duplicateTag && (
                         <span className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[8px] font-bold text-slate-600 ring-1 ring-inset ring-slate-200">
                           {x.duplicateTag}

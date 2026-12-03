@@ -1,0 +1,154 @@
+const test = require('node:test'), assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
+const root = path.resolve(__dirname, '..'), runtime = path.resolve(root, '../store-test-runtime/node_modules');
+const React = require(path.join(runtime, 'react')), Renderer = require(path.join(runtime, 'react-test-renderer')), { act } = Renderer;
+const now = Date.parse('2026-12-03T01:00:00Z');
+class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
+const text = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('') : node ? text(node.children) : '';
+const profile = { id: 'actor', isActive: true, lawFirmId: 'firm-a', staffName: '본인', displayName: '표시이름', role: 'staff', platformRole: 'staff', permissions: {}, isWorkStaff: true };
+const stamp = record => ({ _lawFirmId: 'firm-a', ...record });
+function fixture() {
+  const clients = ['mine', 'other', 'client-only', 'foreign'].map(id => stamp({ id, name: id, phone: '000', registeredAt: '2026-12-01', assignedStaff: id === 'other' ? '타인' : '본인', ...(id === 'foreign' ? { _lawFirmId: 'firm-b' } : {}) }));
+  const cases = [
+    stamp({ id: 'mine-case', clientId: 'mine', assignedStaff: '본인', contractAmount: 1000, paidAmount: 100, contractDate: '2026-12-01', paymentMethod: '단순분납', caseType: '개인회생', stage: '상담접수', status: '진행중' }),
+    stamp({ id: 'other-case', clientId: 'other', assignedStaff: '타인', contractAmount: 9000, paidAmount: 0, contractDate: '2026-12-01', status: '진행중' }),
+    stamp({ id: 'foreign-case', clientId: 'foreign', assignedStaff: '본인', _lawFirmId: 'firm-b' }),
+  ];
+  const installments = [
+    stamp({ id: 'paid', caseId: 'mine-case', seq: 1, dueDate: '2026-12-03', amount: 100, actualPaidAmount: 100, status: '완료', paidDate: '2026-12-03' }),
+    stamp({ id: 'early', caseId: 'mine-case', seq: 2, dueDate: '2026-12-04', amount: 200, actualPaidAmount: 50, status: '선납부', paidDate: '2026-12-03' }),
+    stamp({ id: 'expected', caseId: 'mine-case', seq: 3, dueDate: '2026-12-05', amount: 300, status: '예정' }),
+    stamp({ id: 'other-payment', caseId: 'other-case', seq: 1, dueDate: '2026-12-03', amount: 9000, status: '예정' }),
+    stamp({ id: 'foreign-payment', caseId: 'foreign-case', dueDate: '2026-12-03', amount: 7000, status: '완료', _lawFirmId: 'firm-b' }),
+    stamp({ id: 'cross-payment', caseId: 'mine-case', dueDate: '2026-12-03', amount: 8000, status: '완료', _lawFirmId: 'firm-b' }),
+    stamp({ id: 'orphan-payment', caseId: 'missing', dueDate: '2026-12-03', amount: 6000, status: '완료' }),
+  ];
+  const scheduleItems = [
+    stamp({ id: 'court', caseId: 'mine-case', clientId: 'mine', date: '2026-12-03', type: '법원기일', title: '본인 기일', done: false }),
+    stamp({ id: 'reservation', clientId: 'client-only', date: '2026-12-04', type: '상담예약', title: '본인 상담', done: false }),
+    stamp({ id: 'other-schedule', caseId: 'other-case', clientId: 'other', date: '2026-12-03', type: '법원기일', title: '타인 기일', done: false }),
+    stamp({ id: 'other-reservation', clientId: 'other', date: '2026-12-03', type: '상담예약', title: '타인 상담', done: false }),
+    stamp({ id: 'mismatch', caseId: 'mine-case', clientId: 'other', date: '2026-12-03', type: '법원기일', title: '연결 오류', done: false }),
+    stamp({ id: 'orphan', caseId: 'missing', clientId: 'mine', date: '2026-12-03', type: '법원기일', title: '누락 사건', done: false }),
+    stamp({ id: 'unowned', date: '2026-12-03', type: '상담예약', title: '소유자 불명', done: false }),
+    stamp({ id: 'foreign-schedule', caseId: 'mine-case', date: '2026-12-03', type: '법원기일', title: '다른 로펌', done: false, _lawFirmId: 'firm-b' }),
+  ];
+  return { clients, cases, installments, scheduleItems };
+}
+function harness(options = {}) {
+  const cache = new Map();
+  const state = { ...fixture(), leads: [], profile: { ...profile, ...options.profile }, isAdmin: true, currentStaff: options.currentStaff ?? '전체', can: name => !options.denied?.includes(name), workStaffNames: ['본인', '타인'], firmDirectory: [], superAdminFirmScope: options.superAdminFirmScope ?? null };
+  const host = tag => ({ children, ...props }) => React.createElement(tag, props, children);
+  function load(file) {
+    if (cache.has(file)) return cache.get(file).exports;
+    const module = { exports: {} }; cache.set(file, module);
+    const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    vm.runInNewContext(`(function(require,module,exports){${code}\n})`, { React, Date: FixedDate, console, crypto, window: { innerWidth: 1200, innerHeight: 900 }, fetch() { throw Error('Network forbidden'); } }, { filename: file })(name => {
+      if (name === 'react' || name.startsWith('react/')) return require(path.join(runtime, name));
+      if (name === 'next/link') return { __esModule: true, default: host('a') };
+      if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
+      if (name === '@/lib/store') return { useStore: () => state };
+      if (name === '@/lib/management-analytics') return { ...load('lib/management-core.ts'), useManagementSettings: () => ({ globalSuperView: false, effectiveFirmId: 'firm-a', activeSettings: load('lib/management-core.ts').DEFAULT_MANAGEMENT_SETTINGS, settingsByFirm: {}, loading: false, error: null }) };
+      if (name === '@/lib/use-firm-supply') return { useFirmSupply: () => ({ data: { purchaseCost: 0, serviceMode: 'crm_only' }, error: null, loading: false }) };
+      if (name === '@/lib/management-export-client') return { recordManagementExport() { throw Error('Writes forbidden'); } };
+      if (name === '@/components/ui/Primitives') return { Card: host('section'), PageHeader: ({ title, action }) => React.createElement('header', {}, title, action) };
+      if (name === '@/components/ui/DateRangePicker') return { DateRangePicker: () => null };
+      if (name === '@/components/ui/KpiCard') return { KpiCard: () => null };
+      if (name === '@/components/analytics/SupplyRetainerConversion') return { SupplyRetainerConversion: () => null };
+      if (name === '@/components/charts/MonthCalendar') return { MonthCalendar: host('calendar') };
+      if (name.startsWith('@/') || name.startsWith('.')) {
+        const relative = name.startsWith('@/') ? name.slice(2) : path.posix.join(path.posix.dirname(file), name);
+        return load(relative + (fs.existsSync(path.join(root, relative + '.tsx')) ? '.tsx' : '.ts'));
+      }
+      throw Error('Unexpected dependency ' + name);
+    }, module, module.exports);
+    return module.exports;
+  }
+  return { state, load };
+}
+
+test('signed-in assignment restricts installments, appointments and summaries even for administrators and all-view staff', async () => {
+  for (const role of ['staff', 'firm_admin', 'super_admin']) {
+    const h = harness({ profile: { role: role === 'staff' ? 'staff' : 'admin', platformRole: role }, currentStaff: '타인', superAdminFirmScope: { id: 'firm-b', name: '다른 로펌' } });
+    const before = JSON.stringify(h.state), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+    let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+    try {
+      const [payments, schedule] = tree.root.findAllByType('calendar');
+      assert.deepEqual(Array.from(payments.props.items, item => item.id), ['paid', 'early', 'expected']);
+      assert.deepEqual({ ...payments.props.summary }, { paid: 150, expected: 450, total: 600 });
+      assert.deepEqual(Array.from(schedule.props.items, item => item.id), ['court', 'reservation']);
+      assert.equal(payments.props.items[0].href, '/cases/mine-case');
+      assert.equal(schedule.props.items[0].href, '/cases/mine-case');
+      assert.equal(schedule.props.items[1].label, 'client-only');
+      // Other dashboard cards retain their existing all-view totals.
+      const contracts = tree.root.findAllByType('section').find(node => text(node).includes('전체 수임 · 계약일'));
+      assert.match(text(contracts), /2건/);
+      assert.equal(JSON.stringify(h.state), before);
+    } finally { act(() => tree.unmount()); }
+  }
+});
+
+test('missing identity, inactive account, unknown owner and other-firm data fail closed', () => {
+  const h = harness(), select = h.load('lib/dashboard-calendar.ts').ownDashboardCalendarData;
+  for (const p of [null, { ...profile, isActive: false }, { ...profile, lawFirmId: undefined }, { ...profile, staffName: '', displayName: '' }, { ...profile, staffName: '전체' }, { ...profile, id: '' }]) {
+    const result = select(p, fixture());
+    assert.equal(result.cases.length, 0); assert.equal(result.installments.length, 0); assert.equal(result.scheduleItems.length, 0);
+  }
+  const data = fixture(); data.clients[0].assignedStaff = '타인';
+  // Contract assignments are authoritative; stale client assignees do not hide the owned contract.
+  assert.equal(select(profile, data).installments.length, 3);
+  data.cases[0].assignedStaff = '타인';
+  assert.equal(select(profile, data).installments.length, 0);
+  assert.deepEqual(Array.from(select(profile, data).scheduleItems, item => item.id), ['reservation']);
+  assert.equal(select({ ...profile, staffName: undefined, displayName: '본인' }, fixture()).installments.length, 3);
+});
+
+test('calendar permissions and finance visibility continue to govern cards and detail links', async () => {
+  const h = harness({ denied: ['dashboard.finance', 'cases.view'] }), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+  let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+  try {
+    for (const calendar of tree.root.findAllByType('calendar')) {
+      assert.equal(calendar.props.summary, undefined);
+      assert.ok(calendar.props.items.every(item => item.amount === 0 && item.href === undefined));
+    }
+  } finally { act(() => tree.unmount()); }
+});
+
+const pointer = () => ({ currentTarget: { getBoundingClientRect: () => ({ right: 200, left: 100, top: 100 }) }, stopPropagation() {} });
+test('hover stays a preview; pinning exposes the actual client-detail link and supports close and keyboard date buttons', async () => {
+  const h = harness(), Calendar = h.load('components/charts/MonthCalendar.tsx').MonthCalendar;
+  const item = { id: 'receipt', date: '2026-12-03', label: '본인 의뢰인', href: '/cases/mine-case', sub: '계약금', done: false, amount: 100 };
+  const props = { title: '분납 캘린더', month: '2026-12', onMonthChange() {}, items: [item], tone: 'blue' };
+  let tree; await act(async () => { tree = Renderer.create(React.createElement(Calendar, props)); });
+  try {
+    const day = tree.root.findByProps({ 'aria-label': '2026-12-03 일정 1건 보기' });
+    await act(async () => day.parent.props.onMouseEnter(pointer()));
+    assert.equal(tree.root.findAllByProps({ role: 'tooltip' }).length, 1); assert.equal(tree.root.findAllByType('a').length, 0);
+    await act(async () => day.props.onClick(pointer()));
+    assert.equal(tree.root.findAllByProps({ role: 'dialog' }).length, 1);
+    assert.equal(tree.root.findByType('a').props.href, '/cases/mine-case'); assert.equal(tree.root.findByType('a').props.prefetch, false);
+    assert.equal(text(tree.root.findByType('a')), '본인 의뢰인');
+    await act(async () => tree.root.findByProps({ 'aria-label': '고정 일정 닫기' }).props.onClick());
+    assert.equal(tree.root.findAllByProps({ role: 'dialog' }).length, 0);
+    await act(async () => day.props.onClick(pointer()));
+    await act(async () => tree.root.findByProps({ role: 'dialog' }).props.onKeyDown({ key: 'Escape' }));
+    assert.equal(tree.root.findAllByProps({ role: 'dialog' }).length, 0);
+  } finally { act(() => tree.unmount()); }
+});
+
+test('an already pinned popup immediately follows current assignments, amounts and month', async () => {
+  const h = harness(), Calendar = h.load('components/charts/MonthCalendar.tsx').MonthCalendar;
+  const item = { id: 'receipt', date: '2026-12-03', label: '본인 의뢰인', href: '/cases/mine-case', sub: '계약금', done: false, amount: 100 };
+  let props = { title: '분납 캘린더', month: '2026-12', onMonthChange() {}, items: [item], tone: 'blue' }, tree;
+  await act(async () => { tree = Renderer.create(React.createElement(Calendar, props)); });
+  try {
+    await act(async () => tree.root.findByProps({ 'aria-label': '2026-12-03 일정 1건 보기' }).props.onClick(pointer()));
+    props = { ...props, items: [{ ...item, label: '변경된 이름', href: undefined, amount: 200 }] };
+    await act(async () => tree.update(React.createElement(Calendar, props)));
+    assert.equal(tree.root.findAllByType('a').length, 0); assert.doesNotMatch(text(tree.root.findByProps({ role: 'dialog' })), /본인 의뢰인/);
+    props = { ...props, items: [] }; await act(async () => tree.update(React.createElement(Calendar, props)));
+    assert.equal(tree.root.findAllByProps({ role: 'dialog' }).length, 0); assert.equal(tree.root.findAllByProps({ 'aria-hidden': 'true' }).length, 0);
+    props = { ...props, items: [item], month: '2027-01' }; await act(async () => tree.update(React.createElement(Calendar, props)));
+    assert.equal(tree.root.findAllByProps({ role: 'dialog' }).length, 0);
+  } finally { act(() => tree.unmount()); }
+});
