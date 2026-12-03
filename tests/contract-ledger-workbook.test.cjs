@@ -295,6 +295,25 @@ test('empty period retains the requested whole-firm and zero-activity employee t
   }
 });
 
+test('decomposed Korean names and case types display as complete Hangul in every exported sheet', async () => {
+  const api = load(), { source } = fixture();
+  source.clients[0].name = '합성고객'.normalize('NFD');
+  source.cases[0].caseType = '개인회생'.normalize('NFD');
+  source.cases[1].caseType = undefined;
+  const before = JSON.stringify(source);
+  const bytes = await api.buildContractLedgerXlsx(source), reopened = new ExcelJS.Workbook();
+  await reopened.xlsx.load(bytes);
+  for (const sheet of [reopened.getWorksheet('전체'), reopened.getWorksheet('TEST1')]) {
+    const row = findDetail(sheet, '합성고객');
+    assert.equal(sheet.getCell(`E${row}`).value, '합성고객');
+    assert.equal(sheet.getCell(`D${row}`).value, '개인회생');
+    assert.equal(sheet.getCell(`K${row}`).value, 250000);
+    assert.equal(value(sheet.getCell(`O${row}`)), 550000);
+  }
+  assert.equal(reopened.getWorksheet('TEST2').getCell('D14').value, null);
+  assert.equal(JSON.stringify(source), before);
+});
+
 test('employee tabs use natural name order independently of database profile IDs', () => {
   const api = load(), { source } = fixture();
   source.staffNames = ['TEST6', 'TEST3', 'TEST1', 'TEST5', 'TEST2', 'TEST4'];

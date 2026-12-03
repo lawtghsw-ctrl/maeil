@@ -31,7 +31,7 @@ function dateFormula(date: string): string {
 function writeDetail(sheet: Worksheet, row: ContractLedgerRow, at: number, end: string) {
   const values: CellValue[] = [
     row.staff, row.contractDate.slice(0, 7), row.contractDate ? new Date(`${row.contractDate}T00:00:00Z`) : null,
-    row.caseType, row.clientName, null, row.status, row.contractAmount ?? UNKNOWN, null, null,
+    row.caseType?.normalize("NFC") ?? null, row.clientName.normalize("NFC"), null, row.status, row.contractAmount ?? UNKNOWN, null, null,
     ...row.payments.map(amount => amount ?? UNKNOWN), row.balance ?? UNKNOWN, row.overdueDays ?? UNKNOWN,
     row.receiptCount, row.paymentStatus, row.memo,
   ];
