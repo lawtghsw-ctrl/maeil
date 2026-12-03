@@ -58,10 +58,11 @@ function instrument(source) {
 function createHarness(source, options = {}) {
   const stats = { mobile:0, desktop:0, time:0, debt:0, income:0 };
   const writes = [];
+  let uuidCounter = 0;
   const timers = new Map();
   const now = new Date('2026-10-17T02:00:00Z').getTime();
   class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
-  const context = vm.createContext({ console, Date: FixedDate, Map, Set, Math, crypto: { randomUUID: () => `fixture-contact-${writes.length}` }, __stats: stats,
+  const context = vm.createContext({ console, Date: FixedDate, Map, Set, Math, crypto: { randomUUID: () => `fixture-contact-${uuidCounter++}` }, __stats: stats,
     window: { sessionStorage: { getItem() { return null; }, removeItem() {} } },
     setTimeout(fn) { const id = timers.size + 1; timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); },
   });
@@ -152,6 +153,8 @@ function originalTree(value, manualLeadModal = false) {
   // actual-UI/store regression; every other field in the modal stays compared.
   if (insideManualLeadModal && value.type==='label' && value.children?.some(child=>typeof child==='string'&&child.trim()==='담당자')) return null;
   if (value.type === 'button' && ['컨택 · 사유','문자발송'].some(label=>value.children?.includes(label))) return null;
+  // The requested row call buttons are verified separately with actual saves.
+  if (Object.prototype.hasOwnProperty.call(value.props ?? {}, 'data-call-record-actions')) return null;
   if (value.props?.id === 'db-customer-table-scroll') {
     value = { ...value, props: { className: 'hidden overflow-x-auto md:block' } };
   }
@@ -430,4 +433,128 @@ test('same-firm other-assignee long absence enables shared editing on desktop/mo
     h.store.leads=[{...row,_lawFirmId:'firm-2'}];h.refresh();assert.deepEqual(h.snapshot().rowIds,[]);
     h.store.leads=[row];h.store.profile={...h.store.profile,permissions:{'staff.writer':true}};h.refresh();assert.deepEqual(h.snapshot().rowIds,[]);
   }finally{h.close();}
+});
+
+function callGroups(h) {
+  return hostNodes(h, 'div').filter(node => Object.prototype.hasOwnProperty.call(node.props, 'data-call-record-actions'));
+}
+
+test('call actions precede SMS on both layouts and remain absent for read-only/global accounts', () => {
+  const h = createHarness(current);
+  try {
+    const groups = callGroups(h);
+    assert.equal(groups.length, 20);
+    for (const index of [0, 10]) {
+      const actionRow = groups[index].parent.parent;
+      const labels = actionRow.findAll(node => node.type === 'button').map(hostText);
+      assert.deepEqual(labels.slice(0, 3), ['통화완료', '부재중', '문자발송']);
+    }
+    assert.deepEqual(h.writes, []);
+  } finally { h.close(); }
+  for (const options of [{ global: true }, { rights: ['db.view', 'db.view_all', 'db.view_consultation'] }]) {
+    const readonly = createHarness(current, options);
+    try { assert.equal(callGroups(readonly).length, 0); assert.deepEqual(readonly.writes, []); }
+    finally { readonly.close(); }
+  }
+});
+
+test('call actions save only one tagged memo, preserve the original journal and use the latest persisted snapshot', async () => {
+  for (const label of ['통화완료', '부재중']) {
+    const h = createHarness(current);
+    try {
+      const original = { ...h.store.leads[0], detailStage: '미상담', status: '신규접수', convertedClientId: undefined,
+        consultation: { personal: { basicIncomeNote: '보존' }, memo: '이전 내용', memoLog: [
+          { id: 'deleted', text: '삭제 기록 보존', tag: '부재중', deletedAt: '2026-10-16T00:00:00Z' },
+          { id: 'pinned', text: '고정 보존', tag: '일반', pinned: true, pinOrder: 0 },
+        ] }, contactLog: [{ id: 'contact-old', note: '보존' }] };
+      h.store.leads = [original];
+      const calls = [];
+      h.store.updateLead = async (id, patch, expected) => {
+        calls.push({ id, patch: clean(patch), expected });
+        h.store.leads = [{ ...h.store.leads[0], ...patch }];
+        h.refresh();
+        return true;
+      };
+      h.refresh();
+      const click = async () => renderer.act(async () => callGroups(h)[0].findAll(node => node.type === 'button' && hostText(node) === label)[0].props.onClick());
+      await click();
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].expected, original);
+      assert.deepEqual(Object.keys(calls[0].patch), ['consultation']);
+      const saved = calls[0].patch.consultation;
+      assert.deepEqual(saved.personal, original.consultation.personal);
+      assert.equal(saved.memo, original.consultation.memo);
+      assert.deepEqual(saved.memoLog.slice(1), original.consultation.memoLog);
+      assert.equal(saved.memoLog[0].tag, label === '통화완료' ? '재통화' : '부재중');
+      assert.equal(saved.memoLog[0].text, '');
+      assert.equal(saved.memoLog[0].staff, '별칭A');
+      assert.equal(saved.memoLog[0].at, '2026-10-17T02:00:00.000Z');
+      assert.equal(h.snapshot().stageWarningCounts['미상담'] ?? 0, 0);
+      assert.match(JSON.stringify(h.tree()), new RegExp(`${label} 기록 저장됨`));
+      const firstSaved = h.store.leads[0];
+      await click();
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].expected, firstSaved);
+      assert.equal(calls[1].patch.consultation.memoLog.length, 4);
+      assert.notEqual(calls[1].patch.consultation.memoLog[0].id, saved.memoLog[0].id);
+      assert.deepEqual(h.store.leads[0].contactLog, original.contactLog);
+      assert.equal(h.store.leads[0].status, original.status);
+    } finally { h.close(); }
+  }
+});
+
+test('one latch covers desktop/mobile and a failed optimistic save retries the same memo without duplication', async () => {
+  const h = createHarness(current);
+  try {
+    const original = h.store.leads[0];
+    h.store.leads = [original];
+    let finish;
+    const calls = [];
+    h.store.updateLead = async (id, patch, expected) => {
+      calls.push({ id, patch: clean(patch), expected });
+      h.store.leads = [{ ...h.store.leads[0], ...patch }];
+      h.refresh();
+      return new Promise(resolve => { finish = resolve; });
+    };
+    h.refresh();
+    const button = (index, label) => callGroups(h)[index].findAll(node => node.type === 'button' && hostText(node) === label)[0];
+    await renderer.act(async () => {
+      button(0, '부재중').props.onClick();
+      button(1, '부재중').props.onClick();
+    });
+    assert.equal(calls.length, 1);
+    assert.ok(callGroups(h).every(group => group.findAll(node => node.type === 'button').every(node => node.props.disabled)));
+    assert.doesNotMatch(JSON.stringify(h.tree()), /기록 저장됨/);
+    await renderer.act(async () => finish(false));
+    assert.match(JSON.stringify(h.tree()), /저장 실패/);
+    assert.equal(button(0, '통화완료').props.disabled, true);
+    const firstId = calls[0].patch.consultation.memoLog[0].id;
+    await renderer.act(async () => { button(1, '부재중').props.onClick(); });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].patch.consultation.memoLog[0].id, firstId);
+    assert.equal(calls[1].patch.consultation.memoLog.length, original.consultation.memoLog.length + 1);
+    await renderer.act(async () => finish(true));
+    assert.match(JSON.stringify(h.tree()), /부재중 기록 저장됨/);
+    assert.doesNotMatch(JSON.stringify(h.tree()), /저장 실패/);
+  } finally { h.close(); }
+});
+
+test('late completion and stale button handlers cannot cross account/firm or current permission boundaries', async () => {
+  const h = createHarness(current);
+  try {
+    let finish, writes = 0;
+    h.store.updateLead = async () => { writes += 1; return new Promise(resolve => { finish = resolve; }); };
+    h.refresh();
+    const oldClick = callGroups(h)[0].findAll(node => node.type === 'button')[0].props.onClick;
+    await renderer.act(async () => { oldClick(); });
+    assert.equal(writes, 1);
+    h.store.profile = { ...h.store.profile, id: 'other-actor', lawFirmId: 'other-firm' };
+    h.refresh();
+    await renderer.act(async () => finish(true));
+    assert.equal(hostNodes(h, 'span').some(node => node.props.role === 'status'), false);
+    h.permissions(['db.view', 'db.view_all', 'db.view_consultation']);
+    await renderer.act(async () => { oldClick(); });
+    assert.equal(writes, 1);
+    assert.equal(callGroups(h).length, 0);
+  } finally { h.close(); }
 });

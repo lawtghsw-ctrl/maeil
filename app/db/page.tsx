@@ -28,6 +28,7 @@ import {
   type DebtRange,
   type IncomeRange,
   type LeadSource,
+  type MemoLogEntry,
   type StaffName,
 } from "@/lib/types";
 import { checkCallWarning, dailyContactThreshold, checkConsultationRequired, checkPeriodicContactWarning, kstDateStr } from "@/lib/consultation";
@@ -672,19 +673,43 @@ function NewLeadModal({ open, onClose }: { open: boolean; onClose: () => void })
   );
 }
 
+type CallTag = "재통화" | "부재중";
+type CallRecordState = {
+  scope: string;
+  entry: MemoLogEntry;
+  source: DbLead;
+  status: "saving" | "saved" | "failed";
+};
+
+function LeadCallButtons({ state, onRecord }: { state?: CallRecordState; onRecord: (tag: CallTag) => void }) {
+  const failed = state?.status === "failed";
+  return <div data-call-record-actions className="flex flex-col items-end gap-1">
+    <div className="flex items-center gap-1">
+      {(["재통화", "부재중"] as const).map(tag => <Button key={tag} variant="secondary" className="px-2.5 py-1.5"
+        disabled={state?.status === "saving" || (failed && state.entry.tag !== tag)}
+        onClick={() => onRecord(tag)}>{tag === "재통화" ? "통화완료" : tag}</Button>)}
+    </div>
+    {state && <span role="status" className={`text-[10px] ${failed ? "text-red-600" : "text-slate-500"}`}>
+      {state.status === "saving" ? "기록 저장 중…" : failed ? "저장 실패 · 같은 버튼으로 재시도" : `${state.entry.tag === "재통화" ? "통화완료" : "부재중"} 기록 저장됨`}
+    </span>}
+  </div>;
+}
+
 type LeadRowProps = {
   writingOnly?: boolean;
   profile: ReturnType<typeof useStore>["profile"]; currentStaff: ReturnType<typeof useStore>["currentStaff"];
   lead: DbLead; globalSuperView: boolean; todayIso: string;
   can: ReturnType<typeof useStore>["can"]; workStaffNames: StaffName[];
   updateLead: ReturnType<typeof useStore>["updateLead"];
+  callState?: CallRecordState;
+  onRecordCall: (leadId: string, tag: CallTag) => void;
   onOpenConsultation: (lead: DbLead) => void; onOpenMemo: (lead: DbLead) => void;
   onConvert: (lead: DbLead) => void; onDelete: (lead: DbLead) => void; onSms: (lead: DbLead) => void; onWork: (lead: DbLead) => void;
 };
 
 // CSS 반응형 트리를 유지해 화면 너비가 바뀌어도 메모 팝오버와 입력 DOM을 보존합니다.
 // 행과 무관한 모달·안내 상태 변경에서는 같은 행의 렌더링을 건너뜁니다.
-const MobileLeadRow = memo(function MobileLeadRow({ lead, globalSuperView, todayIso, can, workStaffNames, profile, currentStaff, updateLead, onOpenConsultation, onOpenMemo, onConvert, onDelete, onSms, onWork, writingOnly = false }: LeadRowProps) {
+const MobileLeadRow = memo(function MobileLeadRow({ lead, globalSuperView, todayIso, can, workStaffNames, profile, currentStaff, updateLead, callState, onRecordCall, onOpenConsultation, onOpenMemo, onConvert, onDelete, onSms, onWork, writingOnly = false }: LeadRowProps) {
   const baseCan = can;
   can = permission => canLeadPermission(profile, lead, baseCan, permission, currentStaff);
   const canOpenConsultation = can("db.view_consultation") || can("db.edit_consultation");
@@ -768,6 +793,7 @@ const MobileLeadRow = memo(function MobileLeadRow({ lead, globalSuperView, today
         </div>
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {!globalSuperView && can("db.edit_consultation") && <LeadCallButtons state={callState} onRecord={tag => onRecordCall(lead.id, tag)} />}
         {!globalSuperView && can("sms.send") && <Button variant="secondary" className="px-2.5 py-1.5" onClick={() => onSms(lead)}><MessageSquareText size={14}/>문자발송</Button>}
         {canOpenConsultation && <Button variant="secondary" className="px-2.5 py-1.5" onClick={() => onWork(lead)}>컨택 · 사유</Button>}
         <Button
@@ -803,7 +829,7 @@ const MobileLeadRow = memo(function MobileLeadRow({ lead, globalSuperView, today
   );
 });
 
-const DesktopLeadRow = memo(function DesktopLeadRow({ lead, globalSuperView, todayIso, can, workStaffNames, profile, currentStaff, updateLead, onOpenConsultation, onOpenMemo, onConvert, onDelete, onSms, onWork, writingOnly = false }: LeadRowProps) {
+const DesktopLeadRow = memo(function DesktopLeadRow({ lead, globalSuperView, todayIso, can, workStaffNames, profile, currentStaff, updateLead, callState, onRecordCall, onOpenConsultation, onOpenMemo, onConvert, onDelete, onSms, onWork, writingOnly = false }: LeadRowProps) {
   const baseCan = can;
   can = permission => canLeadPermission(profile, lead, baseCan, permission, currentStaff);
   const canOpenConsultation = can("db.view_consultation") || can("db.edit_consultation");
@@ -890,6 +916,7 @@ const DesktopLeadRow = memo(function DesktopLeadRow({ lead, globalSuperView, tod
             </span>
           )}
           <div className="flex items-center justify-end gap-1.5">
+            {!globalSuperView && can("db.edit_consultation") && <LeadCallButtons state={callState} onRecord={tag => onRecordCall(lead.id, tag)} />}
             {!globalSuperView && can("sms.send") && <Button variant="secondary" className="px-2.5 py-1.5" onClick={() => onSms(lead)}><MessageSquareText size={14}/>문자발송</Button>}
             {canOpenConsultation && <Button variant="secondary" className="px-2.5 py-1.5" onClick={() => onWork(lead)}>컨택 · 사유</Button>}
             <Button
@@ -929,7 +956,7 @@ const DesktopLeadRow = memo(function DesktopLeadRow({ lead, globalSuperView, tod
 
 export default function DbManagementPage() {
   const customerTableScrollRef = useRef<HTMLDivElement>(null);
-  const { leads, cases, updateLead, deleteLead, convertLeadToClient, workStaffNames, currentStaff, isAdmin, can, profile, superAdminFirmScope } = useStore();
+  const { leads, cases, updateLead, deleteLead, convertLeadToClient, workStaffNames, currentStaff, currentUser, isAdmin, can, profile, superAdminFirmScope } = useStore();
   const globalSuperView = profile?.platformRole === "super_admin" && !superAdminFirmScope;
   const writer = isWritingStaff(profile);
   const [newLeadOpen, setNewLeadOpen] = useState(false);
@@ -948,6 +975,46 @@ export default function DbManagementPage() {
   const [smsTarget, setSmsTarget] = useState<DbLead | null>(null);
   const [workTarget, setWorkTarget] = useState<DbLead | null>(null);
   const smsFirmId = profile?.platformRole === "super_admin" ? superAdminFirmScope?.id : profile?.lawFirmId;
+  const callScope = JSON.stringify([profile?.id, smsFirmId, currentStaff, globalSuperView]);
+  const [callStates, setCallStates] = useState<Record<string, CallRecordState>>({});
+  const callRecords = useRef(new Map<string, CallRecordState>());
+  const callContext = useRef({ callScope, leads, updateLead, profile, currentStaff, currentUser, can, globalSuperView });
+  callContext.current = { callScope, leads, updateLead, profile, currentStaff, currentUser, can, globalSuperView };
+  useEffect(() => {
+    callRecords.current.clear();
+    setCallStates({});
+  }, [callScope]);
+  const recordCall = useCallback(async (leadId: string, tag: CallTag) => {
+    const context = callContext.current;
+    const lead = context.leads.find(row => row.id === leadId);
+    if (!lead || context.globalSuperView || !canLeadPermission(context.profile, lead, context.can, "db.edit_consultation", context.currentStaff)) return;
+    const previous = callRecords.current.get(leadId);
+    const prior = previous?.scope === context.callScope ? previous : undefined;
+    if (prior?.status === "saving" || (prior?.status === "failed" && prior.entry.tag !== tag)) return;
+    const memoLog = lead.consultation?.memoLog ?? [];
+    // Wait for the persisted row before another action, including the shared
+    // endpoint's server-normalized memo and expected snapshot.
+    if (prior?.status === "saved" && lead === prior.source) return;
+    const entry: MemoLogEntry = prior?.status === "failed" ? prior.entry : {
+      id: `MEMO-${typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
+      staff: context.profile?.displayName || context.currentUser?.email || context.currentStaff || "사용자",
+      at: new Date().toISOString(), text: "", tag,
+    };
+    const action: CallRecordState = { scope: context.callScope, entry, source: lead, status: "saving" };
+    callRecords.current.set(leadId, action);
+    setCallStates(prev => ({ ...prev, [leadId]: action }));
+    let saved = false;
+    try {
+      saved = await context.updateLead(leadId, { consultation: {
+        ...lead.consultation,
+        memoLog: memoLog.some(row => row.id === entry.id) ? memoLog : [entry, ...memoLog],
+      } }, lead);
+    } catch { /* Report rejected promises through the same retryable UI. */ }
+    if (callContext.current.callScope !== context.callScope || callRecords.current.get(leadId) !== action) return;
+    const result: CallRecordState = { ...action, status: saved ? "saved" : "failed" };
+    callRecords.current.set(leadId, result);
+    setCallStates(prev => ({ ...prev, [leadId]: result }));
+  }, []);
   const openSms = useCallback((lead: DbLead) => { if (smsFirmId && !isSharedLeadReadOnly(profile, lead, can, currentStaff)) setSmsTarget({...lead, _lawFirmId: smsFirmId}); }, [smsFirmId, profile, can, currentStaff]);
   const closeSms = useCallback(() => setSmsTarget(null), []);
   useEffect(() => {setSmsTarget(null);setWorkTarget(null);}, [profile?.id, profile?.lawFirmId, superAdminFirmScope?.id]);
@@ -1291,7 +1358,7 @@ export default function DbManagementPage() {
         {/* 모바일: 카드 리스트 */}
         <div className="divide-y divide-slate-100 md:hidden">
           {rows.length === 0 && <div className="px-4 py-10 text-center text-sm text-slate-400">조건에 맞는 DB가 없습니다.</div>}
-          {visibleRows.map((lead) => <MobileLeadRow key={lead.id} lead={lead} profile={profile} currentStaff={currentStaff} writingOnly={writer} globalSuperView={globalSuperView} todayIso={todayIso} can={can} workStaffNames={workStaffNames} updateLead={updateLead} onOpenConsultation={openConsultation} onOpenMemo={setConsultTarget} onConvert={tryConvert} onDelete={setDeleteTarget} onSms={openSms} onWork={setWorkTarget}/>)}
+          {visibleRows.map((lead) => <MobileLeadRow key={lead.id} lead={lead} profile={profile} currentStaff={currentStaff} writingOnly={writer} globalSuperView={globalSuperView} todayIso={todayIso} can={can} workStaffNames={workStaffNames} updateLead={updateLead} callState={callStates[lead.id]?.scope === callScope ? callStates[lead.id] : undefined} onRecordCall={recordCall} onOpenConsultation={openConsultation} onOpenMemo={setConsultTarget} onConvert={tryConvert} onDelete={setDeleteTarget} onSms={openSms} onWork={setWorkTarget}/>)}
         </div>
 
         {/* 데스크톱: 테이블 */}
@@ -1307,7 +1374,7 @@ export default function DbManagementPage() {
               </tr>
             </thead>
             <tbody>
-              {visibleRows.map((lead) => <DesktopLeadRow key={lead.id} lead={lead} profile={profile} currentStaff={currentStaff} writingOnly={writer} globalSuperView={globalSuperView} todayIso={todayIso} can={can} workStaffNames={workStaffNames} updateLead={updateLead} onOpenConsultation={openConsultation} onOpenMemo={setConsultTarget} onConvert={tryConvert} onDelete={setDeleteTarget} onSms={openSms} onWork={setWorkTarget}/>)}
+              {visibleRows.map((lead) => <DesktopLeadRow key={lead.id} lead={lead} profile={profile} currentStaff={currentStaff} writingOnly={writer} globalSuperView={globalSuperView} todayIso={todayIso} can={can} workStaffNames={workStaffNames} updateLead={updateLead} callState={callStates[lead.id]?.scope === callScope ? callStates[lead.id] : undefined} onRecordCall={recordCall} onOpenConsultation={openConsultation} onOpenMemo={setConsultTarget} onConvert={tryConvert} onDelete={setDeleteTarget} onSms={openSms} onWork={setWorkTarget}/>)}
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={globalSuperView ? 11 : 10} className="px-4 py-10 text-center text-slate-400">
