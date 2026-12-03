@@ -1,6 +1,5 @@
 import type { CaseRecord, Client, Installment } from "./types";
 import { analyticsLedgerDate, recordedActualPayment } from "./analytics-ledger";
-import { isReceiptStatus } from "./installment-payment";
 import { calendarDateParts } from "./calendar-date";
 
 export interface ContractLedgerSource {
@@ -68,7 +67,7 @@ export function buildContractLedgerReport(source: ContractLedgerSource): Contrac
   const seenReceipts = new Set<string>();
   let undatedReceiptCount = 0;
   for (const payment of source.installments) {
-    if (!sameFirm(payment) || seenReceipts.has(payment.id) || !isReceiptStatus(payment.status)) continue;
+    if (!sameFirm(payment) || seenReceipts.has(payment.id) || payment.status !== "완료") continue;
     seenReceipts.add(payment.id);
     const date = analyticsLedgerDate(payment.paidDate);
     if (!date) undatedReceiptCount++;

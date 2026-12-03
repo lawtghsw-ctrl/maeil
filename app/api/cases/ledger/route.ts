@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { calendarDateParts } from "@/lib/calendar-date";
 import type { ContractLedgerSource } from "@/lib/contract-ledger";
 import { readFirmRows } from "@/lib/firm-reporting-server";
-import { isReceiptStatus } from "@/lib/installment-payment";
 import { kstPerformanceDate, resolvePerformanceFirmId } from "@/lib/performance/firm";
 import type { PermissionMap } from "@/lib/permissions";
 import { platformError, requirePlatformUser } from "@/lib/platform/server";
@@ -73,7 +72,7 @@ export async function POST(request: NextRequest) {
     const clients = available.clients.filter(client => clientIds.has(client.id));
     const installments = available.installments.filter(payment => {
       const date = kstPerformanceDate(payment.paidDate);
-      return caseIds.has(payment.caseId) && isReceiptStatus(payment.status) && (!date || date <= end);
+      return caseIds.has(payment.caseId) && payment.status === "완료" && (!date || date <= end);
     });
     const staffNames = manager ? Array.from(new Set([
       ...staffRows.filter(row => row.platform_role !== "super_admin" && (row.role === "staff" || row.is_work_staff === true))

@@ -78,11 +78,31 @@ test('staff export enforces own contracts even with view_all, includes older con
   assert.equal(result.body.manager, false); assert.deepEqual(result.body.staffNames, ['직원 A']);
   assert.deepEqual(result.body.cases.map(row => row.id), ['case-a']);
   assert.deepEqual(result.body.clients.map(row => row.id), ['client-a']);
-  assert.deepEqual(result.body.installments.map(row => row.id).sort(), ['payment-a', 'payment-advance', 'payment-before', 'payment-undated', 'payment-unknown'].sort());
+  assert.deepEqual(result.body.installments.map(row => row.id).sort(), ['payment-a', 'payment-before', 'payment-undated', 'payment-unknown'].sort());
   assert.equal(result.body.installments.find(row => row.id === 'payment-unknown').actualPaidAmount, undefined);
   assert.equal(h.queries.some(query => query.table === 'profiles'), false, 'staff do not receive other employee names');
   const spoof = await h.post({ start: '2026-12-01', end: '2026-12-31', firmId: 'firm-1', staff: '직원 B', manager: true });
   assert.deepEqual(spoof.body.cases.map(row => row.id), ['case-a']);
+});
+
+test('ledger source includes only exact completed installments through the cutoff and retains unknown actuals without scheduled fallback', async () => {
+  const h = harness();
+  h.tables.app_installments = [
+    h.row('completed-before', { caseId: 'case-a', status: '완료', actualPaidAmount: 200000, paidDate: '2026-11-30' }),
+    h.row('completed-boundary', { caseId: 'case-a', status: '완료', actualPaidAmount: 50000, paidDate: '2026-12-31T14:59:59Z' }),
+    h.row('completed-zero', { caseId: 'case-a', status: '완료', actualPaidAmount: 0, amount: 999999, paidDate: '2026-12-01' }),
+    h.row('completed-unknown', { caseId: 'case-a', status: '완료', amount: 999999, paidDate: '2026-12-02' }),
+    h.row('completed-undated', { caseId: 'case-a', status: '완료', actualPaidAmount: 10000 }),
+    h.row('completed-after-kst', { caseId: 'case-a', status: '완료', actualPaidAmount: 900000, paidDate: '2026-12-31T15:00:00Z' }),
+    ...['선납부', '예정', '연체', '실패', '완료 '].map((status, index) => h.row(`excluded-${index}`, { caseId: 'case-a', status, actualPaidAmount: 800000, amount: 900000, paidDate: '2026-12-15' })),
+    h.row('prepaid-before', { caseId: 'case-a', status: '선납부', actualPaidAmount: 100000, paidDate: '2026-11-15' }),
+    h.row('prepaid-undated', { caseId: 'case-a', status: '선납부', amount: 100000 }),
+  ];
+  const result = await h.post(); assert.equal(result.status, 200);
+  assert.deepEqual(result.body.installments.map(row => row.id).sort(), ['completed-before', 'completed-boundary', 'completed-zero', 'completed-unknown', 'completed-undated'].sort());
+  assert.ok(result.body.installments.every(row => row.status === '완료'));
+  assert.equal(result.body.installments.find(row => row.id === 'completed-zero').actualPaidAmount, 0);
+  assert.equal(result.body.installments.find(row => row.id === 'completed-unknown').actualPaidAmount, undefined);
 });
 
 test('manager export reads every seek page beyond 1000 rows, uses canonical identity and keeps historical/zero-case staff', async () => {

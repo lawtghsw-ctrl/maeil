@@ -66,7 +66,8 @@ test('contract page places the ledger action immediately before create and expos
     const header = h.tree.root.findByType('header');
     assert.deepEqual(header.findAllByType('button').map(node => text(node.props.children)), [' 원장 다운', ' 계약 등록']);
     await open(h);
-    assert.match(text(h.tree.toJSON()), /실제 입금된 내역/); assert.match(text(h.tree.toJSON()), /종료일까지의 누적 입금액/);
+    assert.match(text(h.tree.toJSON()), /납부상태가 ‘완료’/); assert.match(text(h.tree.toJSON()), /실제 입금일이 선택 기간/);
+    assert.match(text(h.tree.toJSON()), /종료일까지의 완료 회차 누적 입금액/);
     assert.match(text(h.tree.toJSON()), /전체와 직원별/);
     assert.equal(h.tree.root.findByProps({ 'aria-label': '원장 입금 시작일' }).props.value, '2026-12-01');
     assert.equal(h.requests.length, 0);

@@ -43,7 +43,7 @@ function fixture() {
   addCase('bank', 'TEST1', '단순분납', 1000000, { contractDate: '2026-09-01' });
   pay('bank-before', 'bank', 200000, '2026-11-30');
   pay('bank-start', 'bank', 100000, '2026-12-01');
-  pay('bank-advance', 'bank', 150000, '2026-12-15', { status: '선납부', amount: 800000 });
+  pay('bank-second-completed', 'bank', 150000, '2026-12-15', { amount: 800000 });
   pay('bank-future', 'bank', 700000, '2027-01-01');
   pay('bank-scheduled', 'bank', 600000, '2026-12-02', { status: '예정' });
   addCase('card', 'TEST2', '신카할부완납', 200000);
@@ -95,6 +95,35 @@ test('receipts before the contract do not move the overdue-age baseline before t
   pay('early-paid', 'early-receipt', 100000, '2026-12-01');
   const row = load().buildContractLedgerReport(source).sheets[0].rows[0];
   assert.equal(row.balance, 900000); assert.equal(row.overdueDays, 21);
+});
+
+test('completed-only cash, cumulative balance and receipt counts exclude all prepaid states and prepaid-only contracts', async () => {
+  const api = load(), { source, addCase, pay } = fixture();
+  source.cases = []; source.clients = []; source.installments = [];
+  addCase('mixed-status', 'TEST1', '단순분납', 1000000, { contractDate: '2026-09-01' });
+  pay('completed-before', 'mixed-status', 200000, '2026-11-30');
+  pay('completed-start', 'mixed-status', 125000, '2026-12-01');
+  pay('completed-zero', 'mixed-status', 0, '2026-12-05', { amount: 99999999 });
+  pay('completed-last', 'mixed-status', 50000, '2026-12-31T14:59:59Z');
+  pay('completed-after-kst', 'mixed-status', 900000, '2026-12-31T15:00:00Z');
+  pay('prepaid-before', 'mixed-status', 150000, '2026-11-15', { status: '선납부' });
+  pay('prepaid-period', 'mixed-status', 200000, '2026-12-15', { status: '선납부' });
+  pay('prepaid-undated', 'mixed-status', undefined, undefined, { status: '선납부' });
+  for (const [index, status] of ['예정', '연체', '실패', '완료 '].entries()) pay(`other-status-${index}`, 'mixed-status', 800000, '2026-12-10', { status });
+  addCase('prepaid-only', 'TEST2', '일시완납', 500000);
+  pay('prepaid-only-paid', 'prepaid-only', 100000, '2026-12-03', { status: '선납부' });
+  const report = api.buildContractLedgerReport(source);
+  assert.equal(report.sheets[0].rows.length, 1);
+  const row = report.sheets[0].rows[0];
+  assert.equal(row.clientName, '합성 고객 mixed-status'); assert.deepEqual(row.payments, [175000, 0, 0, 0]);
+  assert.equal(row.priorPaid, 200000); assert.equal(row.balance, 625000); assert.equal(row.receiptCount, 3);
+  assert.equal(row.lastPaymentDate, '2026-12-31'); assert.equal(row.overdueDays, 0);
+  assert.equal(report.missingAmountCount, 0); assert.equal(report.undatedReceiptCount, 0);
+  assert.equal(report.sheets.find(sheet => sheet.name === 'TEST2').rows.length, 0);
+  const workbook = await api.buildContractLedgerWorkbook(source), all = workbook.worksheets[0];
+  assert.equal(all.getCell('K14').value, 175000); assert.equal(value(all.getCell('O14')), 625000); assert.equal(all.getCell('Q14').value, 3);
+  assert.equal(value(all.getCell('K4')), 175000); assert.equal(value(all.getCell('O4')), 625000); assert.equal(value(all.getCell('Q4')), 3);
+  assert.equal(workbook.getWorksheet('TEST2').getCell('A14').value, null);
 });
 
 test('missing actual amount, missing dates, unknown methods and missing clients remain explicit instead of guessed cash', async () => {

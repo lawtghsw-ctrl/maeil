@@ -77,7 +77,7 @@ export default function ContractLedgerDownload() {
     <Button variant="secondary" onClick={() => { setError(""); setOpen(true); }}><Download size={15} /> 원장 다운</Button>
     <Modal open={open} title="입금내역 원장 다운로드" onClose={() => { if (!busy) setOpen(false); }} size="md">
       <div className="space-y-4">
-        <p className="text-sm leading-6 text-slate-600">선택한 기간에 실제 입금된 내역을 원장에 반영합니다. 미수금은 종료일까지의 누적 입금액을 기준으로 계산합니다.</p>
+        <p className="text-sm leading-6 text-slate-600">납부상태가 ‘완료’이고 실제 입금일이 선택 기간에 포함된 회차를 집계합니다. 미수금은 종료일까지의 완료 회차 누적 입금액을 기준으로 계산합니다.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-semibold text-slate-600">입금 시작일
             <DateInput aria-label="원장 입금 시작일" className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" value={period.start} onValueChange={start => setPeriod(value => ({ ...value, start }))} disabled={busy} />
