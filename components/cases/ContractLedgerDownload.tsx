@@ -87,7 +87,7 @@ export default function ContractLedgerDownload() {
           </label>
         </div>
         <p className="text-xs text-slate-500">{manager ? "전체와 직원별 원장을 각각의 시트로 다운로드합니다." : "본인 담당 계약의 입금내역만 다운로드합니다."}</p>
-        <p className="text-xs leading-5 text-slate-500">실입금액 미입력 값은 ‘확인 필요’로 표시하며, 입금일이 없는 기록은 기간 집계에서 제외됩니다.</p>
+        <p className="text-xs leading-5 text-slate-500">금액은 계약관리의 실납부금액 표시 기준을 따릅니다. 미수 경과일은 마지막 납부일부터 종료일까지 계산하며, 입금일이 없는 기록은 기간 집계에서 제외됩니다.</p>
         {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)}>취소</Button>

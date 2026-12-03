@@ -55,6 +55,11 @@ function daysBetween(start: string, end: string): number {
   return Math.max(0, Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000));
 }
 
+function completedPaymentAmount(payment: Installment): number | undefined {
+  // Match the contract editor's completed-row amount, including older saved rows.
+  return recordedActualPayment({ actualPaidAmount: payment.actualPaidAmount ?? payment.amount });
+}
+
 /** One row per contract receiving a payment in the period, with an as-of-end balance. */
 export function buildContractLedgerReport(source: ContractLedgerSource): ContractLedgerReport {
   if (!calendarDateParts(source.start) || !calendarDateParts(source.end) || source.start > source.end) {
@@ -99,7 +104,7 @@ export function buildContractLedgerReport(source: ContractLedgerSource): Contrac
     const notes: string[] = [];
     for (const payment of receipts) {
       const date = analyticsLedgerDate(payment.paidDate);
-      const amount = recordedActualPayment(payment);
+      const amount = completedPaymentAmount(payment);
       if (!date || amount === undefined) {
         unknownCumulative = true;
         if (date && date >= source.start) missingAmountCount++;
@@ -110,7 +115,7 @@ export function buildContractLedgerReport(source: ContractLedgerSource): Contrac
       if (amount > 0 && date > lastPaidDate) lastPaidDate = date;
       if (date >= source.start && channel !== undefined) payments[channel]! += amount;
     }
-    if (period.some(payment => recordedActualPayment(payment) === undefined)) {
+    if (period.some(payment => completedPaymentAmount(payment) === undefined)) {
       if (channel === undefined) payments.fill(null);
       else payments[channel] = null;
       notes.push("선택 기간 실입금액 확인 필요");
@@ -124,7 +129,7 @@ export function buildContractLedgerReport(source: ContractLedgerSource): Contrac
     if (receipts.some(payment => !analyticsLedgerDate(payment.paidDate))) notes.push("입금일 미입력 내역 확인 필요");
     const contractAmount = typeof record.contractAmount === "number" && Number.isFinite(record.contractAmount) && record.contractAmount >= 0 ? record.contractAmount : null;
     const balance = contractAmount === null || unknownCumulative ? null : contractAmount - cumulativePaid;
-    const lastPaymentDate = lastPaidDate > contractDate ? lastPaidDate : contractDate;
+    const lastPaymentDate = lastPaidDate || contractDate;
     const overdueDays = balance === null || (balance > 0 && !lastPaymentDate) ? null : balance > 0 ? daysBetween(lastPaymentDate, source.end) : 0;
     const paymentStatus = record.status === "취하" ? "취소" : balance === null ? "확인 필요"
       : balance < 0 ? "초과입금" : balance === 0 ? "완납" : cumulativePaid === 0 ? "입금 없음" : "미수";

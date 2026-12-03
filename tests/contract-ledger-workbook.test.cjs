@@ -66,7 +66,7 @@ function findDetail(sheet, name, first = 14) {
 }
 const detailHeaders = ['담당', '월', '계약일', '사건', '의뢰인', '입금자명', '상태', '약정금액', '추가수임', '환수성공보수', '계좌이체액', '카드결제액', '로피결제액', '캐피탈', '미수금', '미수 경과일', '입금 건수', '구분', '비고'];
 
-test('period rows are based on actual receipt dates, retain old contracts and classify all four channels without scheduled or summary fallback', () => {
+test('period rows are based on completed receipt dates, retain old contracts and exclude scheduled statuses and case-summary cash', () => {
   const api = load(), { source } = fixture(), before = JSON.stringify(source);
   const firstPayment = source.installments.find(row => row.id === 'bank-start');
   source.installments.push({ ...firstPayment, actualPaidAmount: 90000000 });
@@ -88,13 +88,13 @@ test('period rows are based on actual receipt dates, retain old contracts and cl
   assert.equal(report.missingAmountCount, 0); assert.equal(report.undatedReceiptCount, 0);
 });
 
-test('receipts before the contract do not move the overdue-age baseline before the contract date', () => {
+test('the last completed payment is the age baseline even when the saved contract date is later', () => {
   const { source, addCase, pay } = fixture();
   source.cases = []; source.clients = []; source.installments = [];
   addCase('early-receipt', 'TEST1', '일시완납', 1000000, { contractDate: '2026-12-10' });
   pay('early-paid', 'early-receipt', 100000, '2026-12-01');
   const row = load().buildContractLedgerReport(source).sheets[0].rows[0];
-  assert.equal(row.balance, 900000); assert.equal(row.overdueDays, 21);
+  assert.equal(row.balance, 900000); assert.equal(row.lastPaymentDate, '2026-12-01'); assert.equal(row.overdueDays, 30);
 });
 
 test('completed-only cash, cumulative balance and receipt counts exclude all prepaid states and prepaid-only contracts', async () => {
@@ -126,11 +126,11 @@ test('completed-only cash, cumulative balance and receipt counts exclude all pre
   assert.equal(workbook.getWorksheet('TEST2').getCell('A14').value, null);
 });
 
-test('missing actual amount, missing dates, unknown methods and missing clients remain explicit instead of guessed cash', async () => {
+test('missing payment amounts, missing dates, unknown methods and missing clients remain explicit instead of guessed cash', async () => {
   const api = load(), { source, addCase, pay } = fixture();
   source.cases = []; source.clients = []; source.installments = [];
   addCase('unknown', 'TEST1', '단순분납', 1000000);
-  pay('missing-actual', 'unknown', undefined, '2026-12-02', { amount: 900000 });
+  pay('missing-amounts', 'unknown', undefined, '2026-12-02', { amount: undefined });
   pay('missing-date', 'unknown', 100000, undefined);
   addCase('method', 'TEST2', '미확인 방식', 200000); pay('method-paid', 'method', 50000, '2026-12-03');
   addCase('client', 'TEST3', '로피분납', 300000); pay('client-paid', 'client', 100000, '2026-12-04');
@@ -147,6 +147,60 @@ test('missing actual amount, missing dates, unknown methods and missing clients 
   const at = findDetail(all, '합성 고객 unknown');
   assert.equal(all.getCell(`K${at}`).value, '확인 필요'); assert.equal(all.getCell(`O${at}`).value, '확인 필요');
   assert.equal(all.getCell('K4').value, '확인 필요'); assert.equal(all.getCell('O4').value, '확인 필요');
+});
+
+test('legacy completed amount fills one customer row and a second receipt remains in that same row with the latest payment age', async () => {
+  const api = load();
+  for (const actualPaidAmount of [undefined, null]) {
+    const { source, addCase, pay } = fixture();
+    source.cases = []; source.clients = []; source.installments = [];
+    source.start = '2026-11-01'; source.end = '2026-12-03';
+    addCase('legacy-customer', 'TEST1', '단순분납', 3000000, { contractDate: '2026-10-01' });
+    pay('legacy-november', 'legacy-customer', actualPaidAmount, '2026-11-10', { amount: 100000 });
+    const before = JSON.stringify(source);
+    let report = api.buildContractLedgerReport(source), rows = report.sheets[0].rows;
+    assert.equal(rows.length, 1); assert.equal(rows[0].contractAmount, 3000000);
+    assert.deepEqual(rows[0].payments, [100000, 0, 0, 0]); assert.equal(rows[0].balance, 2900000);
+    assert.equal(rows[0].lastPaymentDate, '2026-11-10'); assert.equal(rows[0].overdueDays, 23);
+    assert.equal(rows[0].receiptCount, 1); assert.equal(report.missingAmountCount, 0);
+    const firstWorkbook = await api.buildContractLedgerWorkbook(source), first = firstWorkbook.worksheets[0];
+    assert.equal(first.getCell('K14').value, 100000); assert.equal(value(first.getCell('O14')), 2900000);
+    assert.equal(value(first.getCell('P14')), 23); assert.equal(first.getCell('Q14').value, 1);
+    assert.equal(first.getCell('E15').value, null); assert.equal(first.autoFilter, 'A13:S14');
+    assert.equal(JSON.stringify(source), before);
+    pay('legacy-december', 'legacy-customer', undefined, '2026-12-01', { amount: 50000 });
+    report = api.buildContractLedgerReport(source); rows = report.sheets[0].rows;
+    assert.equal(rows.length, 1); assert.deepEqual(rows[0].payments, [150000, 0, 0, 0]);
+    assert.equal(rows[0].balance, 2850000); assert.equal(rows[0].receiptCount, 2);
+    assert.equal(rows[0].lastPaymentDate, '2026-12-01'); assert.equal(rows[0].overdueDays, 2);
+    const combined = (await api.buildContractLedgerWorkbook(source)).worksheets[0];
+    assert.equal(combined.getCell('K14').value, 150000); assert.equal(value(combined.getCell('O14')), 2850000);
+    assert.equal(value(combined.getCell('P14')), 2); assert.equal(combined.getCell('Q14').value, 2);
+    assert.equal(value(combined.getCell('H4')), 3000000); assert.equal(value(combined.getCell('K4')), 150000);
+    assert.equal(combined.getCell('E15').value, null); assert.equal(combined.autoFilter, 'A13:S14');
+  }
+});
+
+test('explicit completed zero overrides the legacy amount while missing or invalid resolved amounts remain unconfirmed', () => {
+  const api = load();
+  const { source, addCase, pay } = fixture();
+  source.cases = []; source.clients = []; source.installments = [];
+  addCase('zero', 'TEST1', '일시완납', 3000000);
+  pay('zero-completed', 'zero', 0, '2026-12-02', { amount: 100000 });
+  const zeroReport = api.buildContractLedgerReport(source), zero = zeroReport.sheets[0].rows[0];
+  assert.deepEqual(zero.payments, [0, 0, 0, 0]); assert.equal(zero.balance, 3000000);
+  assert.equal(zero.receiptCount, 1); assert.equal(zeroReport.missingAmountCount, 0);
+  for (const values of [
+    { actualPaidAmount: undefined, amount: undefined }, { actualPaidAmount: null, amount: null },
+    { actualPaidAmount: undefined, amount: -1 }, { actualPaidAmount: undefined, amount: '100000' },
+    { actualPaidAmount: -1, amount: 100000 }, { actualPaidAmount: NaN, amount: 100000 },
+    { actualPaidAmount: Infinity, amount: 100000 },
+  ]) {
+    source.installments = [{ ...source.installments[0], ...values }];
+    const report = api.buildContractLedgerReport(source), unknown = report.sheets[0].rows[0];
+    assert.equal(report.missingAmountCount, 1); assert.equal(unknown.payments[0], null); assert.equal(unknown.balance, null);
+    assert.match(unknown.memo, /실입금액 확인 필요/);
+  }
 });
 
 test('administrator workbook preserves the supplied form, summary formulas, blank unsupported fields and each employee sheet', async () => {
