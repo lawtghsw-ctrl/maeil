@@ -9,6 +9,16 @@ export function routeStoreTable(pathname: string): StoreEntityTable | null {
   return null;
 }
 
+export function storeReadErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object") {
+    const failure = error as { code?: unknown; message?: unknown };
+    if (failure.code === "57014") return "데이터 조회 시간이 초과됐습니다. 잠시 후 새로고침해 다시 시도해주세요.";
+    if (typeof failure.message === "string" && failure.message.trim()) return failure.message;
+  }
+  return "Supabase 데이터 로딩에 실패했습니다.";
+}
+
 // Supabase JSON rows are plain serializable values. Preserve references only when
 // all fields and array ordering match; do not coerce amounts or drop duplicates.
 export function retainEqual<T>(previous: T, next: T): T {

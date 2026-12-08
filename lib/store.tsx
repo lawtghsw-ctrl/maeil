@@ -19,7 +19,7 @@ import {
 import { useStoreFieldState } from "./store-state";
 import type { User } from "@supabase/supabase-js";
 import { usePathname } from "next/navigation";
-import { CORE_STORE_TABLES, ENTITY_STORE_TABLES, createStoreRefreshQueue, retainEqual, routeStoreTable, type StoreEntityTable, type StoreRefreshBatch } from "./store-refresh";
+import { CORE_STORE_TABLES, ENTITY_STORE_TABLES, createStoreRefreshQueue, retainEqual, routeStoreTable, storeReadErrorMessage, type StoreEntityTable, type StoreRefreshBatch } from "./store-refresh";
 import type {
   BoardPost,
   CaseRecord,
@@ -233,7 +233,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { providerMounted.current = true; return () => { providerMounted.current = false; }; }, []);
   const refreshQueue = useMemo(() => createStoreRefreshQueue(
     batch => runRefreshRef.current(batch),
-    error => setSyncError(error instanceof Error ? error.message : "Supabase 데이터 로딩에 실패했습니다.")
+    error => setSyncError(storeReadErrorMessage(error))
   ), [supabase]);
   const clearBusinessData = useCallback(() => {
     setLeads([]); setClients([]); setCases([]); setInstallments([]); setScheduleItems([]); setPosts([]); setChangeLog([]);

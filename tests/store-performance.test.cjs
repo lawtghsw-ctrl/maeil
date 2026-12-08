@@ -18,7 +18,7 @@ for(const ext of ['.ts','.tsx'])require.extensions[ext]=(module,file)=>module._c
   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true},fileName:file,
 }).outputText,file);
 const {AppStoreProvider,useStore,useStoreSession}=require(path.join(root,'lib/store.tsx'));
-const {createStoreRefreshQueue,retainEqual}=require(path.join(root,'lib/store-refresh.ts'));
+const {createStoreRefreshQueue,retainEqual,storeReadErrorMessage}=require(path.join(root,'lib/store-refresh.ts'));
 const realTimeout=global.setTimeout;
 const realFetch=global.fetch;
 global.setTimeout=(fn,ms,...args)=>realTimeout(fn,ms===180?0:ms,...args);
@@ -49,7 +49,7 @@ function makeFixture(superAdmin=false){
         update(v){operation='update';payload=v;return q;},insert(v){operation='insert';payload=v;return q;},delete(){operation='delete';return q;},upsert(v){operation='upsert';payload=v;return q;},
         then(resolve,reject){return (async()=>{
           f.calls.push({table,columns,filters:clone(filters),operation});
-          const errorIndex=f.errors.indexOf(table);if(errorIndex>=0){f.errors.splice(errorIndex,1);return {data:null,error:new Error('fixture read failed '+table)};}
+          const errorIndex=f.errors.findIndex(failure=>failure===table||failure?.table===table);if(errorIndex>=0){const [failure]=f.errors.splice(errorIndex,1);return {data:null,error:typeof failure==='string'?new Error('fixture read failed '+table):failure.error};}
           let rows=(f.db[table]||[]).filter(row=>filters.every(([k,v])=>row[k]===v));
           if(operation==='update'){rows.forEach(row=>Object.assign(row,clone(payload)));return {data:rows.map(row=>({id:row.id})),error:null};}
           if(operation==='insert'||operation==='upsert'){f.db[table].push(clone(payload));return {data:null,error:null};}
@@ -238,6 +238,37 @@ async function runSuite(){
     assert.equal(firmOneBefore,JSON.stringify(Object.fromEntries(Object.entries(fixture.db).map(([table,rows])=>[table,rows.filter(row=>row.law_firm_id==='firm-1')]))));
     await act(async()=>session.exitSuperAdminFirmScope());await tick();
     assert.deepEqual(store.leads,[]);assert.deepEqual(store.clients,[]);assert.equal(store.profile.lawFirmId,'firm-1');
+  });
+  await unmount();
+  await check('Read errors retain existing Error messages, accept plain PostgREST messages and translate query timeouts without coercing unknown values',()=>{
+    assert.equal(storeReadErrorMessage(new Error('기존 오류 안내')), '기존 오류 안내');
+    assert.equal(storeReadErrorMessage({code:'57014',message:'canceling statement due to statement timeout',details:'internal query'}),'데이터 조회 시간이 초과됐습니다. 잠시 후 새로고침해 다시 시도해주세요.');
+    assert.equal(storeReadErrorMessage({code:'42501',message:'  조회 권한을 확인해주세요.  '}),'  조회 권한을 확인해주세요.  ');
+    for(const error of [null,undefined,42,'raw error',{},[],{message:''},{message:'  '},{message:1},{message:{toString(){throw new Error('Do not coerce');}}}]){
+      assert.equal(storeReadErrorMessage(error),'Supabase 데이터 로딩에 실패했습니다.');
+    }
+  });
+  let timeoutSource;
+  await mount(false,'/',fixture=>{
+    timeoutSource=JSON.stringify(fixture.db);
+    fixture.errors.push({table:'app_leads',error:{code:'57014',message:'canceling statement due to statement timeout',details:'internal query',hint:'private diagnostic'}});
+  });
+  await check('A plain PostgREST timeout ends the initial spinner and displays a Korean refresh instruction without changing data or signing out',()=>{
+    assert.equal(store.loading,false);assert.equal(store.syncError,'데이터 조회 시간이 초과됐습니다. 잠시 후 새로고침해 다시 시도해주세요.');
+    assert.equal(store.profile.id,'user-1');assert.equal(fixture.signOuts,0);assert.equal(JSON.stringify(fixture.db),timeoutSource);
+    const rendered=JSON.stringify(view.toJSON());assert.ok(rendered.includes(store.syncError));assert.ok(!rendered.includes('데이터를 불러오는 중'));
+    assert.ok(!rendered.includes('canceling statement'));assert.ok(!rendered.includes('internal query'));assert.ok(!rendered.includes('private diagnostic'));
+    assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
+  });
+  await unmount();
+  const plainMessage='<img src=x onerror="alert(1)"> 조회 권한 확인';
+  await mount(false,'/',fixture=>fixture.errors.push({table:'app_clients',error:{code:'42501',message:plainMessage}}));
+  await check('Other plain error messages render as literal text and a successful manual reload clears the read error',async()=>{
+    assert.equal(store.loading,false);assert.equal(store.syncError,plainMessage);
+    assert.ok(JSON.stringify(view.toJSON()).includes('조회 권한 확인'));assert.equal(view.root.findAllByType('img').length,0);
+    const before=JSON.stringify(fixture.db);await act(async()=>store.reloadData());await tick();
+    assert.equal(store.syncError,null);assert.equal(store.clients[0].id,'C1');assert.equal(fixture.signOuts,0);
+    assert.equal(JSON.stringify(fixture.db),before);assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
   });
   await unmount();
   console.log(`PASS ${passed} store checks; actual React renderer, offline Supabase fixture, zero network calls.`);
