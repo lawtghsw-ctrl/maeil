@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { normalizeMetaIdentifier, sheetMetaIdentifiers } from "@/lib/integrations/meta-identifiers";
+import { normalizeMetaIdentifier, sheetMetaIdentifiers, unavailableSheetAdIdentifiers } from "@/lib/integrations/meta-identifiers";
 import {
   normalizeConsultTimeValue,
   DEBT_RANGE_OPTIONS,
@@ -161,8 +161,8 @@ async function resolveTenant(admin: AdminClient, request: NextRequest, body: Inc
     if (sheetError || !sheet || !sheet.active) throw new Error("등록된 활성 Google Sheet 연동을 찾지 못했습니다.");
     if (sha256(suppliedSecret) !== sheet.secret_hash) throw new Error("연동 인증키가 올바르지 않습니다.");
 
-    const { data: sources, error: sourceListError } = await admin.from("ad_sources")
-      .select(SOURCE_COLUMNS)
+    const { data: sources, error: sourceListError, count: sourceListCount } = await admin.from("ad_sources")
+      .select(SOURCE_COLUMNS, { count: "exact" })
       .eq("law_firm_id", firm.id)
       .eq("sheet_integration_id", sheet.id)
       .eq("active", true);
@@ -174,7 +174,7 @@ async function resolveTenant(admin: AdminClient, request: NextRequest, body: Inc
       if (!fixedSource) throw new Error("이 Google Sheet에 연결된 활성 광고소스키를 찾지 못했습니다.");
     }
 
-    return { firm, sheet, sources: (sources ?? []) as SourceRow[], fixedSource, legacy: false };
+    return { firm, sheet, sources: (sources ?? []) as SourceRow[], fixedSource, legacy: false, sourceListComplete: sourceListCount === (sources ?? []).length };
   }
 
   // Existing Maeil Raw2 compatibility. This keeps the current production sheet running until it is migrated.
@@ -187,7 +187,7 @@ async function resolveTenant(admin: AdminClient, request: NextRequest, body: Inc
   const allowed = new Set(["Raw2", ...(configuredSheetName ? [configuredSheetName] : [])]);
   if (!allowed.has(requestedName)) throw new Error(`허용된 시트는 Raw2 입니다. 현재: ${requestedName || "(없음)"}`);
   const context = await legacySourceContext(admin, firm.id, text(body.sheetId), requestedName);
-  return { firm, ...context, fixedSource: null as SourceRow | null, legacy: true };
+  return { firm, ...context, fixedSource: null as SourceRow | null, legacy: true, sourceListComplete: false };
 }
 
 function validateSourceLineage(source: SourceRow, row: IncomingSheetRow, body: IncomingBody) {
@@ -218,8 +218,21 @@ function resolveSourceForRow(tenant: Awaited<ReturnType<typeof resolveTenant>>, 
     try { validateSourceLineage(candidates[0], row, body); } catch { return null; }
     return candidates[0];
   }
-  if (invalidFields.length) throw new Error(`Meta ID 형식이 올바르지 않습니다: ${invalidFields.join(", ")}`);
+  let verifiedFormSource: SourceRow | null = null;
+  if (invalidFields.length) {
+    const unavailable = unavailableSheetAdIdentifiers(row);
+    if (!invalidFields.every(field => unavailable[field] !== undefined)) {
+      throw new Error(`Meta ID 형식이 올바르지 않습니다: ${invalidFields.join(", ")}`);
+    }
+    // Only the observed optional-ad permission placeholder can recover. The
+    // authenticated sheet's exact Form ID must prove one registered source;
+    // all configured lineage checks below still apply, including fixed sources.
+    const matches = formId ? tenant.sources.filter(source => source.meta_form_id === formId) : [];
+    if (!tenant.sourceListComplete || matches.length !== 1) throw new Error("Meta 광고정보 권한 안내 행의 Form ID를 유일한 광고소스로 확인하지 못했습니다.");
+    verifiedFormSource = matches[0];
+  }
   if (tenant.fixedSource) {
+    if (verifiedFormSource && tenant.fixedSource.id !== verifiedFormSource.id) throw new Error("고정 광고소스와 확인된 Form ID 광고소스가 다릅니다.");
     validateSourceLineage(tenant.fixedSource, row, body);
     return tenant.fixedSource;
   }
@@ -241,6 +254,7 @@ function resolveSourceForRow(tenant: Awaited<ReturnType<typeof resolveTenant>>, 
   if (candidates.length > 1) {
     throw new Error("광고소스가 2개 이상 일치합니다. Ad ID를 등록하거나 Sheet에 고정 Source Key를 설정해주세요.");
   }
+  if (verifiedFormSource && candidates[0].id !== verifiedFormSource.id) throw new Error("광고 식별정보와 확인된 Form ID 광고소스가 다릅니다.");
   validateSourceLineage(candidates[0], row, body);
   return candidates[0];
 }
@@ -299,6 +313,7 @@ export async function POST(request: NextRequest) {
     }
 
     const { ids: { formId, metaLeadId, campaignId, adsetId, adId } } = sheetMetaIdentifiers(rawRow, body.formId);
+    const unavailableAdIdentifiers = unavailableSheetAdIdentifiers(rawRow);
     const debtRaw = text(rawRow.debtRange);
     const incomeRaw = text(rawRow.income);
     const consultTimeRaw = text(rawRow.consultTime);
@@ -335,6 +350,9 @@ export async function POST(request: NextRequest) {
         adsetId: adsetId || null,
         adId: adId || null,
         sheetId: text(body.sheetId) || null,
+        ...(Object.keys(unavailableAdIdentifiers).length ? {
+          metaMetadataWarning: { reason: "provider_permission_unavailable", fields: Object.keys(unavailableAdIdentifiers), raw: unavailableAdIdentifiers },
+        } : {}),
       },
     };
 

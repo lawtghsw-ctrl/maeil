@@ -9,6 +9,21 @@ export const META_IDENTIFIER_PREFIXES = {
 export type MetaIdentifierField = keyof typeof META_IDENTIFIER_PREFIXES;
 export type SheetMetaIdentifiers = Record<MetaIdentifierField, string | null>;
 
+const META_PERMISSION_PLACEHOLDER = "You don't have enough permission. Please refer to this help: https://www.facebook.com/business/help/766393076839635";
+const OPTIONAL_AD_FIELDS = ["adId", "adsetId", "campaignId"] as const;
+
+/** This exact provider error is unavailable metadata, never a guessed Meta ID. */
+export function unavailableSheetAdIdentifiers(row: Partial<Record<MetaIdentifierField, unknown>>) {
+  const unavailable: Partial<Record<MetaIdentifierField, string>> = {};
+  for (const field of OPTIONAL_AD_FIELDS) {
+    const value = row[field];
+    if (typeof value === "string" && value.trim() === META_IDENTIFIER_PREFIXES[field] + META_PERMISSION_PLACEHOLDER) {
+      unavailable[field] = value;
+    }
+  }
+  return unavailable;
+}
+
 /** Meta identifiers must remain strings: a JS number can already have lost digits. */
 export function normalizeMetaIdentifier(value: unknown, field: MetaIdentifierField): string | null {
   if (typeof value !== "string") return null;

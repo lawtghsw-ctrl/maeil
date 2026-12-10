@@ -32,6 +32,8 @@ const identifiers = load('lib/integrations/meta-identifiers.ts');
 const expectedIds = { metaLeadId: '92345678901234567', adId: '82345678901234567', adsetId: '72345678901234567', campaignId: '62345678901234567', formId: '52345678901234567' };
 const prefixed = Object.fromEntries(Object.entries(expectedIds).map(([field, id]) => [field, identifiers.META_IDENTIFIER_PREFIXES[field] + id]));
 const invalidIds = [undefined, null, 123, 82345678901234567, 0, false, true, {}, [], ['123'], '', ' ', '0', '01', '-123', '+123', '1.0', '1e18', '1 23', 'ag: 123', 'AG:123', 'ag:ag:123', '123\n456', '1'.repeat(33)];
+const providerPermissionText = "You don't have enough permission. Please refer to this help: https://www.facebook.com/business/help/766393076839635";
+const unavailableAdIds = { adId: 'ag:' + providerPermissionText, adsetId: 'as:' + providerPermissionText, campaignId: 'c:' + providerPermissionText };
 
 test('each field accepts its exact prefix and decimal string without numeric conversion', () => {
   for (const [field, id] of Object.entries(expectedIds)) {
@@ -45,6 +47,17 @@ test('each field accepts its exact prefix and decimal string without numeric con
 
 test('wrong types, malformed prefixes, rounding-prone numbers and scientific notation never become IDs', () => {
   for (const value of invalidIds) assert.equal(identifiers.normalizeMetaIdentifier(value, 'adId'), null);
+});
+
+test('only the observed correctly prefixed optional-ad permission placeholder is recognized as unavailable metadata', () => {
+  assert.deepEqual(json(identifiers.unavailableSheetAdIdentifiers(unavailableAdIds)), unavailableAdIds);
+  for (const [field, value] of Object.entries(unavailableAdIds)) {
+    assert.equal(identifiers.normalizeMetaIdentifier(value, field), null, 'Provider messages must never become IDs');
+    for (const invalid of [providerPermissionText, value + '.', value.replace('766393076839635', '123'), value.toUpperCase(), 123, null]) {
+      assert.deepEqual(json(identifiers.unavailableSheetAdIdentifiers({ [field]: invalid })), {});
+    }
+  }
+  assert.deepEqual(json(identifiers.unavailableSheetAdIdentifiers({ metaLeadId: 'l:' + providerPermissionText, formId: 'f:' + providerPermissionText })), {});
 });
 
 test('body form fallback accepts only an absent row value, never hides malformed metadata', () => {
@@ -227,6 +240,67 @@ test('modern wrong secret remains rejected and a valid but contradictory configu
   const mismatch = harness({ sources: [source({ campaign_id: '999' })] });
   const response = await mismatch.post(undefined, { modern: true });
   assert.equal(response.status, 409); assert.equal(response.body.retryable, true); assert.equal(mismatch.calls.length, 0);
+});
+
+test('the known Raw3 optional-ad permission placeholders resume intake only through a unique exact Form source', async () => {
+  const h = harness({ sheets: [{ id: 'sheet-one', law_firm_id: 'firm-one', spreadsheet_id: 'spreadsheet-one', sheet_name: 'Raw3', active: true, secret_hash: digest('offline-new-only') }] });
+  const incoming = row({ ...unavailableAdIds, externalKey: 'spreadsheet-one|Raw3|766', rowNumber: 766 });
+  const before = JSON.stringify(incoming);
+  const response = await h.post([incoming], { modern: true, body: { sheetName: 'Raw3' } });
+  assert.equal(response.status, 200); assert.equal(response.body.imported, 1); assert.equal(h.calls.length, 1);
+  const args = h.calls[0], metadata = args.p_lead_data._platform;
+  assert.equal(args.p_external_key, incoming.externalKey); assert.equal(args.p_row_number, 766);
+  assert.equal(args.p_ad_source_id, 'source-one'); assert.equal(args.p_meta_account_id, 'account-one');
+  assert.equal(args.p_meta_lead_id, expectedIds.metaLeadId); assert.equal(metadata.formId, expectedIds.formId);
+  for (const field of Object.keys(unavailableAdIds)) assert.equal(metadata[field], null);
+  assert.deepEqual(metadata.metaMetadataWarning, { reason: 'provider_permission_unavailable', fields: ['adId', 'adsetId', 'campaignId'], raw: unavailableAdIds });
+  assert.equal(args.p_lead_data.name, incoming.name); assert.equal(args.p_lead_data.phone, '010-0000-0000');
+  assert.equal('assignedStaff' in args.p_lead_data, false);
+  assert.equal(JSON.stringify(incoming), before);
+  assert.deepEqual(h.writes.map(write => [write.table, write.mode]), [['firm_sheet_integrations', 'update']]);
+  const repeated = await h.post([incoming], { modern: true, body: { sheetName: 'Raw3' } });
+  assert.equal(repeated.body.imported, 0); assert.equal(repeated.body.duplicates, 1); assert.equal(h.imports.size, 1);
+});
+
+test('known placeholders also retain fixed-source validation and do not bypass required configured ad lineage', async () => {
+  const accepted = harness();
+  assert.equal((await accepted.post([row(unavailableAdIds)], { modern: true, headers: { 'x-lawpower-source-key': 'SOURCE-ONE' } })).status, 200);
+  for (const configured of [{ ad_id: expectedIds.adId }, { adset_id: expectedIds.adsetId }, { campaign_id: expectedIds.campaignId }]) {
+    const h = harness({ sources: [source(configured)] });
+    const response = await h.post([row(unavailableAdIds)], { modern: true });
+    assert.equal(response.status, 409); assert.equal(h.calls.length, 0);
+  }
+});
+
+test('invalid lead/form IDs, unknown malformed metadata, incomplete source results and ambiguous forms remain blocked', async () => {
+  for (const patch of [
+    { metaLeadId: 'l:' + providerPermissionText }, { formId: 'f:' + providerPermissionText },
+    { metaLeadId: 123 }, { formId: 123 }, { formId: undefined }, { formId: 'f:999' },
+    { adId: 82345678901234567 }, { adId: '8.2345678901234567e16' }, { adId: 'ag:permission denied' },
+  ]) {
+    const h = harness(), response = await h.post([row({ ...unavailableAdIds, ...patch })], { modern: true });
+    assert.equal(response.status, 409); assert.equal(response.body.retryable, true); assert.equal(h.calls.length, 0);
+  }
+  for (const options of [{ sourceCount: 2 }, { sources: [source(), source({ id: 'source-two', source_key: 'SOURCE-TWO' })] }, { sources: [source({ law_firm_id: 'firm-two' })] }]) {
+    const h = harness(options), response = await h.post([row(unavailableAdIds)], { modern: true });
+    assert.equal(response.status, 409); assert.equal(h.calls.length, 0);
+  }
+  const unauthorized = harness();
+  assert.equal((await unauthorized.post([row(unavailableAdIds)], { modern: true, headers: { 'x-lawpower-ingest-secret': 'wrong' } })).status, 401);
+  assert.equal(unauthorized.calls.length, 0);
+});
+
+test('known placeholder recovery cannot override a conflicting valid advertisement, fixed source or campaign', async () => {
+  const other = source({ id: 'source-two', source_key: 'SOURCE-TWO', meta_form_id: null, ad_id: expectedIds.adId });
+  const conflictingAd = harness({ sources: [source(), other] });
+  assert.equal((await conflictingAd.post([row({ ...unavailableAdIds, adId: prefixed.adId })], { modern: true })).status, 409);
+  assert.equal(conflictingAd.calls.length, 0);
+  const fixed = harness({ sources: [source(), source({ id: 'source-two', source_key: 'SOURCE-TWO', meta_form_id: '999' })] });
+  assert.equal((await fixed.post([row(unavailableAdIds)], { modern: true, headers: { 'x-lawpower-source-key': 'SOURCE-TWO' } })).status, 409);
+  assert.equal(fixed.calls.length, 0);
+  const campaign = harness({ sources: [source({ campaign_id: '999' })] });
+  assert.equal((await campaign.post([row({ ...unavailableAdIds, campaignId: prefixed.campaignId })], { modern: true })).status, 409);
+  assert.equal(campaign.calls.length, 0);
 });
 
 test('both Apps Script copies stay identical and use the same strict ID normalization as the server', () => {

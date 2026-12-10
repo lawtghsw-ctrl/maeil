@@ -327,11 +327,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const fetchEntityTable = useCallback(
     async <T,>(table: string, lawFirmId?: string, firmNames?: Map<string, string>): Promise<T[]> => {
       if (!supabase) return [];
-      let query = supabase.from(table).select("id,data,law_firm_id");
-      if (lawFirmId) query = query.eq("law_firm_id", lawFirmId);
-      const { data, error } = await query;
-      if (error) throw error;
-      return (data ?? []).map((row: { id: string; data: unknown; law_firm_id?: string | null }) => ({
+      const rows: { id: string; data: unknown; law_firm_id?: string | null }[] = [];
+      let after: string | undefined;
+      for (;;) {
+        let query = supabase.from(table).select("id,data,law_firm_id").order("id", { ascending: true }).limit(500);
+        if (lawFirmId) query = query.eq("law_firm_id", lawFirmId);
+        if (after) query = query.gt("id", after);
+        const { data, error } = await query;
+        if (error) throw error;
+        const page = data ?? [];
+        // The server may cap responses below 500. Only an empty page is EOF.
+        if (!page.length) break;
+        const next = page[page.length - 1].id;
+        if (typeof next !== "string" || !next || next === after) throw new Error("데이터 다음 페이지를 확인하지 못했습니다. 새로고침 후 다시 시도해주세요.");
+        rows.push(...page);
+        after = next;
+      }
+      // Publish a complete table only; a failed later page must not truncate it.
+      return rows.map(row => ({
         ...(row.data as T),
         id: row.id,
         _lawFirmId: row.law_firm_id ?? undefined,
@@ -472,7 +485,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const tables=[...batch.tables].filter((table):table is StoreEntityTable=>Boolean(scope.firmId)&&ENTITY_STORE_TABLES.includes(table as StoreEntityTable)
       && (CORE_STORE_TABLES.includes(table as typeof CORE_STORE_TABLES[number]) || loadedExtrasRef.current.has(table) || table===routeTable));
     // Re-read the affected whole table so deletes/RLS-invisible rows disappear.
-    // Preserve the original query's server row cap and response order.
+    // Every snapshot reads all pages under the same signed-in RLS/firm scope.
     const versions={...dataVersions.current};
     const [entities,settings]=await Promise.all([
       Promise.all(tables.map(async table=>[table,await fetchEntityTable<unknown>(table,scope.firmId,scope.firmNames)] as const)),

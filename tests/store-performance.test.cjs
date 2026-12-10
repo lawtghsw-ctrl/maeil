@@ -44,20 +44,20 @@ function makeFixture(superAdmin=false){
     signOut:async()=>{f.signOuts++;f.user=null;f.authListeners.forEach(cb=>cb('SIGNED_OUT',null));return {error:null};},
     onAuthStateChange(cb){f.authListeners.add(cb);return {data:{subscription:{unsubscribe(){f.authListeners.delete(cb);}}}};}},
     rpc:async(name)=>{f.calls.push({table:'rpc:'+name});return {data:f.active,error:null};},
-    from(table){const filters=[],orders=[];let columns='*',single=false,operation='select',payload;
-      const q={select(c){columns=c;return q;},eq(k,v){filters.push([k,v]);return q;},order(k,opts){orders.push([k,opts?.ascending!==false]);return q;},maybeSingle(){single=true;return q;},
+    from(table){const filters=[],greaterThan=[],orders=[];let columns='*',single=false,operation='select',payload,limit;
+      const q={select(c){columns=c;return q;},eq(k,v){filters.push([k,v]);return q;},gt(k,v){greaterThan.push([k,v]);return q;},limit(value){limit=value;return q;},order(k,opts){orders.push([k,opts?.ascending!==false]);return q;},maybeSingle(){single=true;return q;},
         update(v){operation='update';payload=v;return q;},insert(v){operation='insert';payload=v;return q;},delete(){operation='delete';return q;},upsert(v){operation='upsert';payload=v;return q;},
         then(resolve,reject){return (async()=>{
-          f.calls.push({table,columns,filters:clone(filters),operation});
-          const errorIndex=f.errors.findIndex(failure=>failure===table||failure?.table===table);if(errorIndex>=0){const [failure]=f.errors.splice(errorIndex,1);return {data:null,error:typeof failure==='string'?new Error('fixture read failed '+table):failure.error};}
-          let rows=(f.db[table]||[]).filter(row=>filters.every(([k,v])=>row[k]===v));
+          f.calls.push({table,columns,filters:clone(filters),greaterThan:clone(greaterThan),orders:clone(orders),limit,operation});
+          const errorIndex=f.errors.findIndex(failure=>failure===table||failure?.table===table&&(failure.after===undefined||greaterThan.some(([key,value])=>key==='id'&&value===failure.after)));if(errorIndex>=0){const [failure]=f.errors.splice(errorIndex,1);return {data:null,error:typeof failure==='string'?new Error('fixture read failed '+table):failure.error};}
+          let rows=(f.db[table]||[]).filter(row=>filters.every(([k,v])=>row[k]===v)&&greaterThan.every(([k,v])=>String(row[k]).localeCompare(String(v))>0));
           if(operation==='update'){rows.forEach(row=>Object.assign(row,clone(payload)));return {data:rows.map(row=>({id:row.id})),error:null};}
           if(operation==='insert'||operation==='upsert'){f.db[table].push(clone(payload));return {data:null,error:null};}
           if(operation==='delete'){f.db[table]=f.db[table].filter(row=>!rows.includes(row));return {data:null,error:null};}
           const actor=f.db.profiles.find(row=>row.id===f.user?.id);
           rows=rows.filter(row=>!f.hidden.has(row.id)&&(actor?.platform_role==='super_admin'||(table==='law_firms'?row.id===actor?.law_firm_id:table==='profiles'?row.id===actor?.id||row.law_firm_id===actor?.law_firm_id:row.law_firm_id===actor?.law_firm_id)));
           for(const [key,asc]of [...orders].reverse())rows.sort((a,b)=>String(a[key]??'').localeCompare(String(b[key]??''))*(asc?1:-1));
-          rows=rows.slice(0,f.rowCap).map(row=>columns==='*'?clone(row):Object.fromEntries(columns.split(',').map(key=>[key,clone(row[key])])));
+          rows=rows.slice(0,Math.min(f.rowCap,limit??Infinity)).map(row=>columns==='*'?clone(row):Object.fromEntries(columns.split(',').map(key=>[key,clone(row[key])])));
           const result={data:single?(rows[0]||null):rows,error:null};
           const holdIndex=f.holds.findIndex(h=>h.table===table);if(holdIndex>=0){const [hold]=f.holds.splice(holdIndex,1);await hold.promise;}
           return result;
@@ -160,21 +160,21 @@ async function runSuite(){
   await check('Queue serializes reads, retains follow-ups, invalidates stale results',async()=>{const gate=deferred(),events=[];let active=0,max=0;const q=createStoreRefreshQueue(async b=>{max=Math.max(max,++active);if(events.length===0){events.push('start');await gate.promise;}events.push(b.isCurrent()?[...b.tables].join():'stale');active--;},e=>{throw e;});const one=q.enqueue({tables:['old']});await delay();q.invalidate();const two=q.enqueue({tables:['new']});gate.resolve();await Promise.all([one,two]);await q.enqueue({tables:['last']});assert.deepEqual(events,['start','stale','new','last']);assert.equal(max,1);});
   await check('Row identity reuse preserves duplicates, order, zero amounts and firm boundaries',()=>{const a={id:'same',_lawFirmId:'one',amount:0},b={id:'same',_lawFirmId:'two',amount:0},c={...a};const result=retainEqual([a,b,c],[{...b},{...a},{...c},{id:'new',amount:10}]);assert.equal(result[0],b);assert.equal(result[1],a);assert.equal(result[2],c);assert.equal(result[3].amount,10);assert.equal(retainEqual([a,b],[{...a},{...b}])[0],a);});
   await mount();
-  await check('Initial load keeps all five header domains and defers unused history/posts',()=>{for(const t of ['app_leads','app_clients','app_cases','app_installments','app_schedule_items'])assert.equal(calls(t),1);assert.equal(calls('app_change_logs'),0);assert.equal(calls('app_board_posts'),0);assert.equal(fixture.authCalls,1);assert.equal(store.installments[0].actualPaidAmount,0);assert.equal(store.caseDocuments.K1.one,true);});
+  await check('Initial load reads all five header domains through their empty final page and defers unused history/posts',()=>{for(const t of ['app_leads','app_clients','app_cases','app_installments','app_schedule_items'])assert.equal(calls(t),2);assert.equal(calls('app_change_logs'),0);assert.equal(calls('app_board_posts'),0);assert.equal(fixture.authCalls,1);assert.equal(store.installments[0].actualPaidAmount,0);assert.equal(store.caseDocuments.K1.one,true);});
   await check('Foreign-firm inserts/updates are filtered before refresh',async()=>{const before=fixture.calls.length;await emit('app_clients','UPDATE',{law_firm_id:'firm-2'});assert.equal(fixture.calls.length,before);});
-  await check('One entity event performs only fresh permission checks and affected table query',async()=>{const before=fixture.calls.length,identity=session,oldRows=store.clients,rendered=sessionRenders;await emit('app_clients');assert.deepEqual(fixture.calls.slice(before).map(c=>c.table).sort(),['app_clients','profiles','rpc:is_active_user']);assert.equal(fixture.authCalls,1);assert.equal(store.clients,oldRows);assert.equal(session,identity);assert.equal(sessionRenders,rendered);});
+  await check('One entity event performs only fresh permission checks and affected table pages',async()=>{const before=fixture.calls.length,identity=session,oldRows=store.clients,rendered=sessionRenders;await emit('app_clients');assert.deepEqual(fixture.calls.slice(before).map(c=>c.table).sort(),['app_clients','app_clients','profiles','rpc:is_active_user']);assert.equal(fixture.authCalls,1);assert.equal(store.clients,oldRows);assert.equal(session,identity);assert.equal(sessionRenders,rendered);});
   await check('Changed client updates without replacing unrelated data or Session context',async()=>{const oldLeads=store.leads,identity=session,rendered=sessionRenders;fixture.db.app_clients[0].data.name='Changed';await emit('app_clients');assert.equal(store.clients[0].name,'Changed');assert.equal(store.leads,oldLeads);assert.equal(session,identity);assert.equal(sessionRenders,rendered);});
   await check('DELETE with only primary key re-reads scoped table and removes row',async()=>{fixture.db.app_clients=fixture.db.app_clients.filter(x=>x.id!=='C1');await emit('app_clients','DELETE',{id:'C1'});assert.deepEqual(store.clients,[]);assert.ok(fixture.calls.filter(x=>x.table==='app_clients').every(x=>x.filters.some(([key,value])=>key==='law_firm_id'&&value==='firm-1')));});
   await check('RLS-invisible rows disappear from a fresh table snapshot',async()=>{fixture.hidden.add('K1');await emit('app_cases');assert.deepEqual(store.cases,[]);fixture.hidden.clear();await emit('app_cases');assert.equal(store.cases.length,1);});
   await check('Query error preserves previous data and successful retry clears read error',async()=>{const previous=store.leads;fixture.errors.push('app_leads');await emit('app_leads');assert.equal(store.leads,previous);assert.match(store.syncError,/fixture read failed/);await emit('app_leads');assert.equal(store.syncError,null);});
-  await check('First history visit loads only history and preserves child draft/mount',async()=>{const before=fixture.calls.length,authBefore=fixture.authCalls;draft.set('firm-1','unsent');const originalDraft=draft;await navigate('/changes');assert.equal(calls('app_change_logs'),1);assert.equal(fixture.authCalls,authBefore);assert.deepEqual(fixture.calls.slice(before).map(c=>c.table).sort(),['app_change_logs','profiles','rpc:is_active_user']);assert.deepEqual(store.changeLog.map(x=>x.id),['H2','H1']);assert.equal(draft,originalDraft);assert.equal(mounts,1);await navigate('/');await navigate('/changes');assert.equal(calls('app_change_logs'),1);});
-  await check('Loaded history remains live after navigation and board uses separate lazy query',async()=>{await navigate('/');fixture.db.app_change_logs[0].data.detail='fresh';await emit('app_change_logs');assert.equal(store.changeLog.find(x=>x.id==='H1').detail,'fresh');await navigate('/board');assert.equal(calls('app_board_posts'),1);assert.equal(store.posts[0].id,'P1');});
+  await check('First history visit loads only history and preserves child draft/mount',async()=>{const before=fixture.calls.length,authBefore=fixture.authCalls;draft.set('firm-1','unsent');const originalDraft=draft;await navigate('/changes');assert.equal(calls('app_change_logs'),2);assert.equal(fixture.authCalls,authBefore);assert.deepEqual(fixture.calls.slice(before).map(c=>c.table).sort(),['app_change_logs','app_change_logs','profiles','rpc:is_active_user']);assert.deepEqual(store.changeLog.map(x=>x.id),['H2','H1']);assert.equal(draft,originalDraft);assert.equal(mounts,1);await navigate('/');await navigate('/changes');assert.equal(calls('app_change_logs'),2);});
+  await check('Loaded history remains live after navigation and board uses separate lazy query',async()=>{await navigate('/');fixture.db.app_change_logs[0].data.detail='fresh';await emit('app_change_logs');assert.equal(store.changeLog.find(x=>x.id==='H1').detail,'fresh');await navigate('/board');assert.equal(calls('app_board_posts'),2);assert.equal(store.posts[0].id,'P1');});
   await check('Unchanged lead row references survive another row edit/reorder',async()=>{fixture.db.app_leads.push({id:'L3',law_firm_id:'firm-1',data:{name:'Third',receivedAt:'2026-09-01'}});await emit('app_leads');const unchanged=store.leads.find(x=>x.id==='L1');fixture.db.app_leads.find(x=>x.id==='L3').data.receivedAt='2026-11-01';await emit('app_leads');assert.deepEqual(store.leads.map(x=>x.id),['L3','L1']);assert.equal(store.leads[1],unchanged);});
   await check('Read started before optimistic edit cannot overwrite local draft',async()=>{const hold=fixture.hold('app_leads');fixture.emit('app_leads');await tick();await act(async()=>{await store.updateLead('L1',{name:'Edited during read'});});hold.resolve();await tick();assert.equal(store.leads.find(x=>x.id==='L1').name,'Edited during read');await emit('app_leads');assert.equal(store.leads.find(x=>x.id==='L1').name,'Edited during read');});
   await check('Role/permission changes trigger verified bootstrap and retained RLS scope',async()=>{const before=fixture.authCalls;fixture.db.profiles[0].role='staff';fixture.db.profiles[0].platform_role='staff';fixture.db.profiles[0].permissions={'db.view':false};await emit('profiles','UPDATE',{id:'user-1',law_firm_id:'firm-1'});assert.ok(fixture.authCalls>before);assert.equal(store.isAdmin,false);assert.equal(store.can('db.view'),false);});
   await check('Focus refresh verifies identity without using stale cached permissions',async()=>{const before=fixture.authCalls;await act(async()=>window.emit('focus'));await tick();assert.equal(fixture.authCalls,before+1);});
   await check('Realtime reconnection refreshes identity and all loaded table snapshots',async()=>{const before=fixture.authCalls;await act(async()=>fixture.channels.filter(x=>x.active).forEach(x=>x.status('SUBSCRIBED')));await tick();assert.equal(fixture.authCalls,before+1);});
-  await check('Events during a pending read coalesce into one follow-up snapshot',async()=>{const before=calls('app_leads'),hold=fixture.hold('app_leads');fixture.emit('app_leads');await tick();fixture.db.app_leads[0].data.name='Latest';fixture.emit('app_leads');fixture.emit('app_leads');await tick();assert.equal(calls('app_leads'),before+1);hold.resolve();await tick();assert.equal(calls('app_leads'),before+2);assert.equal(store.leads.find(x=>x.id==='L1').name,'Latest');});
+  await check('Events during a pending read coalesce into one follow-up snapshot',async()=>{const before=calls('app_leads'),hold=fixture.hold('app_leads');fixture.emit('app_leads');await tick();fixture.db.app_leads[0].data.name='Latest';fixture.emit('app_leads');fixture.emit('app_leads');await tick();assert.equal(calls('app_leads'),before+1);hold.resolve();await tick();assert.equal(calls('app_leads'),before+4);assert.equal(store.leads.find(x=>x.id==='L1').name,'Latest');});
   await check('Suspension clears business data and signs out',async()=>{fixture.active=false;await emit('app_leads');assert.equal(fixture.signOuts,1);assert.deepEqual(store.leads,[]);assert.equal(store.profile,null);});
   await unmount();
   await mount(true);
@@ -188,14 +188,14 @@ async function runSuite(){
   await check('Failed tenant bootstrap never restores rows from the previous tenant',async()=>{fixture.errors.push('app_leads');const oldDraft=draft;await act(async()=>session.enterSuperAdminFirmScope({id:'firm-2',firmCode:'2222222222',name:'Firm Two',status:'active'}));await tick();assert.deepEqual(store.leads,[]);assert.deepEqual(store.clients,[]);assert.match(store.syncError,/fixture read failed/);assert.equal(draft,oldDraft);assert.equal(mounts,1);await act(async()=>store.reloadData());await tick();assert.deepEqual(store.leads.map(x=>x.id),['L2']);});
   await unmount();
   await mount();
-  await check('Failed first lazy history load shows error and next visit retries without remount',async()=>{fixture.errors.push('app_change_logs');const before=calls('app_change_logs');await navigate('/changes');assert.match(store.syncError,/fixture read failed/);assert.equal(mounts,1);assert.ok(!JSON.stringify(view.toJSON()).includes('데이터를 불러오는 중'));await navigate('/');await navigate('/changes');assert.equal(calls('app_change_logs'),before+2);assert.equal(store.changeLog.length,2);});
+  await check('Failed first lazy history load shows error and next visit retries without remount',async()=>{fixture.errors.push('app_change_logs');const before=calls('app_change_logs');await navigate('/changes');assert.match(store.syncError,/fixture read failed/);assert.equal(mounts,1);assert.ok(!JSON.stringify(view.toJSON()).includes('데이터를 불러오는 중'));await navigate('/');await navigate('/changes');assert.equal(calls('app_change_logs'),before+3);assert.equal(store.changeLog.length,2);});
   await unmount();
   await mount();
   await check('Lazy-load failure queued behind same-scope full refresh cannot leave a permanent spinner',async()=>{const hold=fixture.hold('app_leads');let pending;await act(async()=>{pending=store.reloadData();});await tick();await navigate('/changes');fixture.errors.push('app_change_logs');hold.resolve();await act(async()=>{await pending;});await tick();assert.equal(store.loading,false);assert.match(store.syncError,/fixture read failed app_change_logs/);assert.ok(!JSON.stringify(view.toJSON()).includes('데이터를 불러오는 중'));assert.equal(mounts,1);});
   await unmount();
   await mount(false,'/changes');
-  await check('Direct history entry fetches history with initial bootstrap',()=>{assert.equal(calls('app_change_logs'),1);assert.equal(store.changeLog.length,2);assert.equal(calls('app_board_posts'),0);});
-  await check('Existing server row cap remains unchanged; no hidden pagination or limit added',async()=>{fixture.rowCap=1;await act(async()=>store.reloadData());await tick();assert.equal(store.changeLog.length,1);assert.equal(store.changeLog[0].id,'H1');});
+  await check('Direct history entry fetches history with initial bootstrap',()=>{assert.equal(calls('app_change_logs'),2);assert.equal(store.changeLog.length,2);assert.equal(calls('app_board_posts'),0);});
+  await check('A server cap below the requested page size still reads every row through an empty page',async()=>{fixture.rowCap=1;const before=calls('app_change_logs');await act(async()=>store.reloadData());await tick();assert.deepEqual(store.changeLog.map(row=>row.id),['H2','H1']);assert.equal(calls('app_change_logs'),before+3);});
   await unmount();
   await mount(false,'/',fixture=>fixture.errors.push('firm_settings'));
   await check('Initial settings-only failure still publishes business and staff data',()=>{assert.equal(store.leads[0].id,'L1');assert.equal(store.clients[0].id,'C1');assert.equal(store.cases[0].id,'K1');assert.equal(store.staffDirectory.length,1);assert.deepEqual(store.caseDocuments,{});assert.match(store.syncError,/fixture read failed firm_settings/);assert.equal(mounts,1);});
@@ -269,6 +269,76 @@ async function runSuite(){
     const before=JSON.stringify(fixture.db);await act(async()=>store.reloadData());await tick();
     assert.equal(store.syncError,null);assert.equal(store.clients[0].id,'C1');assert.equal(fixture.signOuts,0);
     assert.equal(JSON.stringify(fixture.db),before);assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
+  });
+  await unmount();
+  const pagedTables=[['app_leads','leads','L'],['app_clients','clients','C'],['app_cases','cases','K'],['app_installments','installments','I'],['app_schedule_items','scheduleItems','S'],['app_board_posts','posts','P'],['app_change_logs','changeLog','H']];
+  const pagedId=(prefix,index)=>prefix+String(index).padStart(5,'0');
+  function preparePagedFixture(f){
+    for(const [table,,prefix]of pagedTables){
+      f.db[table]=Array.from({length:1206},(_,index)=>({id:pagedId(prefix,index),law_firm_id:'firm-1',data:{
+        id:'untrusted-json-id',_lawFirmId:'untrusted-json-firm',name:`Synthetic ${pagedId(prefix,index)}`,assignedStaff:'One',
+        receivedAt:new Date(Date.UTC(2026,9,1,0,0,index)).toISOString(),at:new Date(Date.UTC(2026,9,1,0,0,index)).toISOString(),
+        clientId:pagedId('C',index),caseId:pagedId('K',index),contractAmount:index%2?0:100,paidAmount:0,amount:100,actualPaidAmount:0,status:'예정',
+      }})).reverse();
+      f.hidden.add(pagedId(prefix,1205));
+      f.db[table].push({id:pagedId(prefix,600)+'-foreign',law_firm_id:'firm-2',data:{name:'Foreign firm',receivedAt:'2099-01-01',at:'2099-01-01'}});
+    }
+  }
+  await mount(false,'/',preparePagedFixture);
+  await check('Initial pagination loads 1,205 authorized rows per core domain without duplicates, foreign firms or JSON identity spoofing',()=>{
+    for(const [table,field,prefix]of pagedTables.slice(0,5)){
+      const rows=store[field],queries=fixture.calls.filter(call=>call.table===table);
+      assert.equal(rows.length,1205);assert.equal(new Set(rows.map(row=>row.id)).size,1205);
+      assert.ok(rows.every(row=>row._lawFirmId==='firm-1'&&row._lawFirmName==='Firm One'&&row.id!=='untrusted-json-id'));
+      assert.ok(rows.some(row=>row.id===pagedId(prefix,1204)));assert.ok(!rows.some(row=>row.id===pagedId(prefix,1205)||row.id.endsWith('-foreign')));
+      assert.deepEqual(queries.map(call=>call.greaterThan),[[],[['id',pagedId(prefix,499)]],[['id',pagedId(prefix,999)]],[['id',pagedId(prefix,1204)]]]);
+      assert.ok(queries.every(call=>call.columns==='id,data,law_firm_id'&&call.limit===500&&call.filters.some(([key,value])=>key==='law_firm_id'&&value==='firm-1')));
+      assert.ok(queries.every(call=>JSON.stringify(call.orders)===JSON.stringify([['id',true]])));
+    }
+    assert.equal(store.leads[0].id,'L01204');assert.equal(store.installments[0].actualPaidAmount,0);
+    assert.equal(calls('app_board_posts'),0);assert.equal(calls('app_change_logs'),0);
+    assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
+  });
+  await check('Lazy history and board pagination also retain every authorized row beyond 1,000',async()=>{
+    for(const [route,table,field]of [['/changes','app_change_logs','changeLog'],['/board','app_board_posts','posts']]){
+      await navigate(route);assert.equal(store[field].length,1205);assert.equal(new Set(store[field].map(row=>row.id)).size,1205);
+      assert.equal(calls(table),4);assert.ok(store[field].every(row=>row._lawFirmId==='firm-1'));
+    }
+  });
+  await check('A new lead after 1,000 arrives through the existing realtime read without replacing unrelated domains',async()=>{
+    const clients=store.clients;
+    fixture.db.app_leads.push({id:'L99999',law_firm_id:'firm-1',data:{name:'New paginated lead',receivedAt:'2026-12-10T00:00:00Z',assignedStaff:'One'}});
+    await emit('app_leads','INSERT',{id:'L99999',law_firm_id:'firm-1'});
+    assert.equal(store.leads.length,1206);assert.equal(store.leads[0].id,'L99999');assert.equal(store.leads[0].name,'New paginated lead');
+    assert.equal(store.clients,clients);assert.equal(store.syncError,null);
+  });
+  await check('A later-page failure preserves the entire prior snapshot and a successful retry publishes all pages together',async()=>{
+    const previous=store.leads,before=calls('app_leads');
+    fixture.db.app_leads.find(row=>row.id==='L00010').data.name='First page server edit';
+    fixture.db.app_leads.find(row=>row.id==='L00900').data.name='Later page server edit';
+    fixture.errors.push({table:'app_leads',after:'L00499',error:{code:'57014',message:'canceling statement due to statement timeout'}});
+    await emit('app_leads');assert.equal(calls('app_leads'),before+2);assert.equal(store.leads,previous);
+    assert.equal(store.leads.find(row=>row.id==='L00010').name,'Synthetic L00010');assert.equal(store.leads.find(row=>row.id==='L00900').name,'Synthetic L00900');
+    assert.match(store.syncError,/조회 시간이 초과/);
+    await emit('app_leads');assert.equal(store.leads.length,1206);assert.equal(store.syncError,null);
+    assert.equal(store.leads.find(row=>row.id==='L00010').name,'First page server edit');assert.equal(store.leads.find(row=>row.id==='L00900').name,'Later page server edit');
+    assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
+  });
+  await check('A server response cap of 137 still traverses all pages without guessing EOF from their short size',async()=>{
+    fixture.rowCap=137;const before=calls('app_leads'),sourceBefore=JSON.stringify(fixture.db);
+    await act(async()=>store.reloadData());await tick();
+    assert.equal(store.loading,false);assert.equal(store.syncError,null);assert.equal(store.leads.length,1206);
+    for(const [,field]of pagedTables.slice(1))assert.equal(store[field].length,1205);
+    assert.equal(calls('app_leads'),before+10);assert.equal(new Set(store.leads.map(row=>row.id)).size,1206);
+    assert.equal(JSON.stringify(fixture.db),sourceBefore);assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
+  });
+  await unmount();
+  await mount(false,'/',f=>{preparePagedFixture(f);f.errors.push({table:'app_leads',after:'L00499',error:{code:'57014',message:'canceling statement due to statement timeout'}});});
+  await check('A failed second page of initial bootstrap publishes no partial business snapshot and can reload completely',async()=>{
+    assert.equal(store.loading,false);assert.match(store.syncError,/조회 시간이 초과/);assert.equal(store.profile.id,'user-1');
+    for(const [,field]of pagedTables)assert.deepEqual(store[field],[]);
+    await act(async()=>store.reloadData());await tick();assert.equal(store.syncError,null);assert.equal(store.leads.length,1205);
+    assert.ok(fixture.calls.every(call=>!call.operation||call.operation==='select'));
   });
   await unmount();
   console.log(`PASS ${passed} store checks; actual React renderer, offline Supabase fixture, zero network calls.`);
