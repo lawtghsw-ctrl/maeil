@@ -102,6 +102,10 @@ async function runSuite(){
     const phoneStart=source.indexOf('  const updateClientPhone ='),phoneEnd=source.indexOf('  const deleteLead =',phoneStart);
     assert.ok(phoneStart>=0&&phoneEnd>phoneStart);
     let current=(source.slice(0,phoneStart)+source.slice(phoneEnd)).replace(phoneValidation,'').replace(addition,'');
+    // Explicit living-cost saves now carry a basis marker; normalize only those
+    // two metadata additions. Amounts, permissions and persistence stay compared.
+    const livingBasis=', basisYear: minLivingCostTable.basisYear ?? MIN_LIVING_COST_STANDARD_YEAR';
+    assert.equal(current.split(livingBasis).length,3);current=current.replaceAll(livingBasis,'');
     // The new prepayment status deliberately adds validation and counts only
     // its actual receipt. installment-prepayment-ui covers both real editors
     // through this provider. Normalize only these exact lines, once each.

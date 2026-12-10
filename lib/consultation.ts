@@ -2,8 +2,8 @@
 // 고객이 전달한 엑셀 서식의 계산식을 그대로 옮긴 것으로, 어디까지나 상담 단계의
 // 추정치입니다(서식 원문 문구: "※ 추정치이며 최종 산정은 담당변호사 확인 필요").
 //
-// v19: 운영자가 확정해 전달한 가구원수별 최저생계비 6개 기준값을 기본 테이블에 넣고,
-// 상담일지에서 가구원수를 선택하면 해당 금액을 즉시 자동 반영합니다. 이 값은 상담 단계
+// 가구원수별 기본 기준값을 사용하며 로펌에 저장된 별도 설정을 우선합니다.
+// 상담일지에서 가구원수를 선택하면 해당 금액을 반영합니다. 이 값은 상담 단계
 // 예상 변제금/탕감률 계산에 쓰이며, 실제 사건의 최종 산정은 담당자 확인을 전제로 합니다.
 
 import type { AssetRow, ConsultationInfo, ConsultDirection, DbDetailStage, DebtRow, MemoLogEntry, RepaymentPlanInput } from "./types";
@@ -19,15 +19,18 @@ export function kstDateStr(d: Date = new Date()): string {
   return `${kst.getFullYear()}-${String(kst.getMonth() + 1).padStart(2, "0")}-${String(kst.getDate()).padStart(2, "0")}`;
 }
 
-// ---- v19 가구원수별 최저생계비 기본값 ----
-// 사용자가 확정해 전달한 운영 기준값. 1.5인/2.5인 가구까지 상담일지에서 직접 선택합니다.
+// 2027년 기준 중위소득의 60%, 원 단위 반올림. 반인가구는 인접 가구
+// 중위소득의 중간값에 60%를 적용한 상담용 운영 기준이며 공식 가구 구분은 아닙니다.
+export const MIN_LIVING_COST_STANDARD_YEAR = 2027;
+export const MIN_LIVING_COST_EFFECTIVE_FROM = "2027-01-01";
+export const MIN_LIVING_COST_SOURCE_URL = "https://www.mohw.go.kr/menu.es?mid=a10708010900";
 export const MIN_LIVING_COST_DEFAULTS: Record<number, number> = {
-  1: 1_538_543,
-  1.5: 2_029_059,
-  2: 2_519_575,
-  2.5: 2_867_498,
-  3: 3_215_422,
-  4: 3_896_843,
+  1: 1_641_625,
+  1.5: 2_165_006,
+  2: 2_688_387,
+  2.5: 3_059_621,
+  3: 3_430_855,
+  4: 4_157_931,
 };
 
 export const MIN_LIVING_COST_1P = MIN_LIVING_COST_DEFAULTS[1];
@@ -36,6 +39,7 @@ export interface MinLivingCostTable {
   sizes: Record<number, number>;
   // 과거 데이터/스토어 호환을 위해 유지. v19 상담일지에서는 아래 6개 고정 선택지만 사용합니다.
   extraPerPerson: number;
+  basisYear?: number;
 }
 
 export const MIN_LIVING_COST_HOUSEHOLD_SIZES = [1, 1.5, 2, 2.5, 3, 4] as const;
@@ -44,7 +48,24 @@ export function defaultMinLivingCostTable(): MinLivingCostTable {
   return {
     sizes: { ...MIN_LIVING_COST_DEFAULTS },
     extraPerPerson: 0,
+    basisYear: MIN_LIVING_COST_STANDARD_YEAR,
   };
+}
+
+const LEGACY_MIN_LIVING_COST_DEFAULTS: Record<number, number> = {
+  1: 1_538_543, 1.5: 2_029_059, 2: 2_519_575,
+  2.5: 2_867_498, 3: 3_215_422, 4: 3_896_843,
+};
+
+// Upgrade only the exact unversioned old default in memory. Stored custom tables,
+// explicit zeroes and any version/extra metadata remain untouched.
+export function resolveMinLivingCostTable(table?: MinLivingCostTable | null): MinLivingCostTable {
+  if (!table) return defaultMinLivingCostTable();
+  const keys = Object.keys(table);
+  const legacy = keys.length === 2 && keys.includes("sizes") && keys.includes("extraPerPerson") && table.extraPerPerson === 0
+    && table.sizes && typeof table.sizes === "object" && !Array.isArray(table.sizes) && Object.keys(table.sizes).length === 6
+    && Object.entries(LEGACY_MIN_LIVING_COST_DEFAULTS).every(([size, amount]) => Object.prototype.hasOwnProperty.call(table.sizes, size) && table.sizes[Number(size)] === amount);
+  return legacy ? defaultMinLivingCostTable() : table;
 }
 
 // 상담일지에서는 위 6개 선택값만 사용합니다. 저장된 값이 없을 경우에도 운영 기본값으로
@@ -101,10 +122,10 @@ export function emptyDebtRows(): DebtRow[] {
   }));
 }
 
-export function emptyPlanInput(): RepaymentPlanInput {
+export function emptyPlanInput(table: MinLivingCostTable = defaultMinLivingCostTable()): RepaymentPlanInput {
   return {
     householdSize: 1,
-    minLivingCost: MIN_LIVING_COST_1P,
+    minLivingCost: lookupMinLivingCost(1, table),
     otherDeduction: 0,
     repaymentMonths: 36,
     smallLeaseNote: "",

@@ -24,11 +24,12 @@ function harness(options = {}) {
     const requireMock = name => {
       if (name === 'react') return React;
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
-      if (name === '@/lib/store') return { useStoreSession: () => ({ profile: { displayName: '가상 상담원' } }) };
+      if (name === '@/components/ui/ReservationDateTimeEditor') return { ReservationDateTimeEditor: () => null };
+      if (name === '@/lib/store') return { useStore: () => ({ minLivingCostTable: options.table }), useStoreSession: () => ({ profile: { displayName: '가상 상담원' } }) };
       if (name === '@/components/ui/Primitives') return { Button: ({ children, variant, ...props }) => React.createElement('button', props, children), Select: props => React.createElement('select', props, props.children), Modal: props => props.open ? React.createElement('section', {}, props.children) : null };
-      if (name === './shared') return { SectionCard: props => React.createElement('div', {}, props.children), compactTextareaClass: '' };
+      if (name === './shared') return { SectionCard: props => React.createElement('div', {}, props.children), FieldRow: props => React.createElement('div', {}, props.children), ManwonInput: () => null, OXToggle: () => null, SectionBar: () => null, compactSelectClass: '', compactTextareaClass: '' };
       if (name === '@/lib/consultation-pdf') { pdfLoads++; return { createConsultationPdf: async snapshot => { snapshots.push(snapshot); if (options.create) return options.create(snapshot); return new Blob(['offline'], { type: 'application/pdf' }); }, downloadConsultationPdf: (blob, snapshot, url) => { downloads.push({ blob, snapshot, url }); if (options.download) return options.download(blob, snapshot, url); } }; }
-      if (/^\.\/(BasicInfoSection|IncomeSection|AssetSection|DecisionSection|PlanSection|DebtListSection)$/.test(name)) { const key = name.slice(2); return { [key]: props => { captures[key] = props; return null; } }; }
+      if (/^\.\/(BasicInfoSection|IncomeSection|AssetSection|DecisionSection|PlanSection|DebtListSection)$/.test(name)) { const key = name.slice(2); return { [key]: props => { captures[key] = props; return options.realPlan && key === 'PlanSection' ? React.createElement(load('components/ui/consultation/PlanSection.tsx').PlanSection, props) : null; } }; }
       if (name.startsWith('@/') || name.startsWith('.')) {
         const file = name.startsWith('@/') ? name.slice(2) : path.posix.join(path.posix.dirname(relative), name);
         return load(file + (fs.existsSync(path.join(root, file + '.tsx')) ? '.tsx' : '.ts'));

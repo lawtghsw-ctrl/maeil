@@ -22,7 +22,7 @@ function harness() {
       if (name === 'react' || name.startsWith('react/')) return require(path.join(runtime, name));
       if (name === 'next/link') return { __esModule: true, default: host('a') };
       if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
-      if (name === '@/lib/store') return { useStore: () => { throw Error('Unexpected store read'); }, useStoreSession: () => ({ profile: { displayName: '합성 담당' } }) };
+      if (name === '@/lib/store') return { useStore: () => ({ minLivingCostTable: undefined }), useStoreSession: () => ({ profile: { displayName: '합성 담당' } }) };
       if (name === '@/components/ui/Primitives') return { Card: host('section'), Button: host('button'), Select: host('select'), Input: host('input'),
         Modal: ({ open, children }) => open ? React.createElement('section', {}, children) : null, useClickOutside: () => React.useRef(null) };
       if (name === '@/components/ui/ReservationDateTimeEditor') return { ReservationDateTimeEditor: () => null };

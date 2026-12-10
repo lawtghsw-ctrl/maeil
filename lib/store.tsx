@@ -35,7 +35,7 @@ import { STAFF_LIST } from "./types";
 import { manualLeadAssignee } from "./manual-lead-assignment";
 import { changedCustomerPhone } from "./customer-phone";
 import { installmentPaidAmount, validatePrepaymentRows } from "@/lib/installment-payment";
-import { defaultMinLivingCostTable, type MinLivingCostTable } from "./consultation";
+import { defaultMinLivingCostTable, resolveMinLivingCostTable, MIN_LIVING_COST_STANDARD_YEAR, type MinLivingCostTable } from "./consultation";
 import { createClient, hasSupabaseEnv } from "./supabase/client";
 import type { PermissionKey, PermissionMap } from "./permissions";
 import { isWritingStaff, isWritingLead, isSharedLeadReadOnly, canManageSharedLongAbsentLead, isSharedLongAbsentPatch, writingPermission, writingCaseAllowed, writingWorkspaceData } from "./writing-staff";
@@ -376,7 +376,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const defaults = defaultSettlementRates(directory.map(row => row.staffName).filter(Boolean) as string[]);
     const rates = settings.get("settlement_rates") as SettlementRateMap | undefined;
     readSettlementRates(p => retainEqual(p, rates ? {...defaults,...rates} : defaults));
-    readMinLivingCostTable(p => retainEqual(p, (settings.get("min_living_cost") as MinLivingCostTable | undefined) ?? defaultMinLivingCostTable()));
+    readMinLivingCostTable(p => retainEqual(p, resolveMinLivingCostTable(settings.get("min_living_cost") as MinLivingCostTable | undefined)));
     readCaseDocuments(p => retainEqual(p, (settings.get("case_documents") as DocumentState | undefined) ?? {}));
   }, []);
   const bootstrapData = useCallback(async (batch: StoreRefreshBatch) => {
@@ -1198,7 +1198,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const setMinLivingCostForSize = useCallback(
     (size: number, amount: number) => {
       if (isGlobalSuperAdmin || !can("living.edit")) return;
-      const next = { ...minLivingCostTable, sizes: { ...minLivingCostTable.sizes, [size]: amount } };
+      const next = { ...minLivingCostTable, basisYear: minLivingCostTable.basisYear ?? MIN_LIVING_COST_STANDARD_YEAR, sizes: { ...minLivingCostTable.sizes, [size]: amount } };
       setMinLivingCostTable(next);
       queueWrite(saveSetting("min_living_cost", next));
       logChange("설정", "수정", "최저생계비 계산기", `${size}인가구 최저생계비 ${amount.toLocaleString("ko-KR")}원으로 설정`);
@@ -1209,7 +1209,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const setMinLivingCostExtraPerPerson = useCallback(
     (amount: number) => {
       if (isGlobalSuperAdmin || !can("living.edit")) return;
-      const next = { ...minLivingCostTable, extraPerPerson: amount };
+      const next = { ...minLivingCostTable, basisYear: minLivingCostTable.basisYear ?? MIN_LIVING_COST_STANDARD_YEAR, extraPerPerson: amount };
       setMinLivingCostTable(next);
       queueWrite(saveSetting("min_living_cost", next));
       logChange("설정", "수정", "최저생계비 계산기", `추가 가구원 기준금액 ${amount.toLocaleString("ko-KR")}원으로 설정`);

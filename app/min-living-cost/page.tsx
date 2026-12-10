@@ -1,10 +1,10 @@
 "use client";
 
-// 최저생계비 계산기 — v19 운영 기준 6개 가구원수(1/1.5/2/2.5/3/4인)를 관리합니다.
+// 최저생계비 계산기 — 6개 가구원수(1/1.5/2/2.5/3/4인)의 로펌별 기준을 관리합니다.
 // 상담일지에서는 여기 저장된 값을 자동으로 불러와 예상 월 변제금/탕감률 계산에 사용합니다.
 import { useMemo, useState } from "react";
 import { useStore } from "@/lib/store";
-import { lookupMinLivingCost, MIN_LIVING_COST_HOUSEHOLD_SIZES } from "@/lib/consultation";
+import { lookupMinLivingCost, MIN_LIVING_COST_HOUSEHOLD_SIZES, MIN_LIVING_COST_STANDARD_YEAR, MIN_LIVING_COST_EFFECTIVE_FROM, MIN_LIVING_COST_SOURCE_URL } from "@/lib/consultation";
 import { fmtWon } from "@/lib/format";
 import { Card, Label, NumberInput, PageHeader } from "@/components/ui/Primitives";
 
@@ -32,8 +32,14 @@ export default function MinLivingCostPage() {
     <>
       <PageHeader
         title="최저생계비 계산기"
-        description="가구원수별 기준액을 관리합니다. 상담일지에서 가구원수를 선택하면 해당 금액이 자동 반영됩니다."
+        description={`기본표: ${MIN_LIVING_COST_STANDARD_YEAR}년 기준 중위소득 60% · ${MIN_LIVING_COST_EFFECTIVE_FROM} 적용. 로펌별 저장 설정을 우선합니다.`}
       />
+
+      <div className="mb-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-xs leading-5 text-blue-800">
+        1.5인·2.5인은 인접 가구 기준의 중간값을 적용한 상담용 운영 기준입니다.
+        기존 상담일지에 저장된 생계비는 유지되며, 가구원수 버튼을 다시 선택하면 현재 로펌 기준을 적용합니다.
+        <a href={MIN_LIVING_COST_SOURCE_URL} target="_blank" rel="noreferrer" className="ml-2 font-semibold underline underline-offset-2">보건복지부 기준 중위소득 자료</a>
+      </div>
 
       <Card className="overflow-hidden">
         <div className="border-b border-slate-100 px-5 py-4 text-sm font-semibold text-slate-900">

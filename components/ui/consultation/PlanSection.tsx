@@ -51,11 +51,12 @@ export function PlanSection({
   const required = (key: string) => requiredKeys.has(key);
   const missing = (key: string) => missingKeys.has(key);
 
-  // 기존 데이터에 가구원수만 있고 최저생계비가 비어 있거나 예전 값인 경우에도
-  // 상담일지를 열면 현재 운영표 기준값으로 즉시 동기화합니다.
+  // 저장된 금액(0원 포함)은 보존합니다. 금액이 없는 예전 상담만 초기화하고,
+  // 현재 로펌 기준을 다시 적용하려면 가구원수 버튼을 직접 선택합니다.
   useEffect(() => {
+    if (plan.minLivingCost !== undefined && plan.minLivingCost !== null) return;
     const autoCost = lookupMinLivingCost(plan.householdSize || 1, minLivingCostTable);
-    if (autoCost > 0 && plan.minLivingCost !== autoCost) {
+    if (autoCost > 0) {
       patchPlan({ minLivingCost: autoCost });
     }
   }, [plan.householdSize, plan.minLivingCost, minLivingCostTable, patchPlan]);
@@ -146,7 +147,7 @@ export function PlanSection({
           <div className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-1">
             <span className="text-center font-semibold text-slate-500">최저생계비</span>
             <div className="h-7 rounded border border-slate-200 bg-slate-50 px-2 leading-7 font-bold text-slate-700">
-              {fmtWon(plan.minLivingCost || lookupMinLivingCost(plan.householdSize || 1, minLivingCostTable))}
+              {fmtWon(plan.minLivingCost ?? lookupMinLivingCost(plan.householdSize || 1, minLivingCostTable))}
             </div>
           </div>
 

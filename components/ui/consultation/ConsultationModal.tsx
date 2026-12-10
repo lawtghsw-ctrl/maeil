@@ -59,6 +59,7 @@ import { ConsultationMemoSection } from "./ConsultationMemoSection";
 import { Download, ShieldCheck, ShieldAlert } from "lucide-react";
 import { fmtWon } from "@/lib/format";
 import { changedCustomerPhone } from "@/lib/customer-phone";
+import { useStore } from "@/lib/store";
 import { consultationPdfFilename, copyConsultationPdfSnapshot, type ConsultationPdfMemoDraft, type ConsultationPdfSnapshot } from "@/lib/consultation-pdf-data";
 
 type Updater<T> = (updater: T | ((prev: T) => T)) => void;
@@ -176,6 +177,7 @@ export function ConsultationModal({
   onReservationChoiceChange?: (value: boolean | undefined) => void;
   onReservationAtChange?: (value: string | undefined) => void;
 }) {
+  const { minLivingCostTable } = useStore();
   const [editedName, setEditedName] = useState(displayName);
   const [editedPhone, setEditedPhone] = useState(displayPhone);
   const [phoneEdited, setPhoneEdited] = useState(false);
@@ -184,7 +186,7 @@ export function ConsultationModal({
   const [income, setIncome] = useState<ConsultationIncome>(initialConsultation?.income ?? {});
   const [assets, setAssets] = useState<AssetRow[]>(initialConsultation?.assets ?? emptyAssetRows());
   const [debts, setDebts] = useState<DebtRow[]>(initialConsultation?.debts ?? emptyDebtRows());
-  const [plan, setPlan] = useState<RepaymentPlanInput>(initialConsultation?.plan ?? emptyPlanInput());
+  const [plan, setPlan] = useState<RepaymentPlanInput>(() => initialConsultation?.plan ?? emptyPlanInput(minLivingCostTable));
   const [memoLog, setMemoLog] = useState<MemoLogEntry[]>(initialConsultation?.memoLog ?? []);
   const [loanRecords, setLoanRecords] = useState<LoanRecord[]>(initialConsultation?.loanRecords ?? []);
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileMeta[]>(initialConsultation?.attachedFiles ?? []);
@@ -284,7 +286,7 @@ export function ConsultationModal({
     setIncome(source?.income ?? {});
     setAssets(source?.assets ?? emptyAssetRows());
     setDebts(source?.debts ?? emptyDebtRows());
-    setPlan(source?.plan ?? emptyPlanInput());
+    setPlan(source?.plan ?? emptyPlanInput(minLivingCostTable));
     setMemoLog(source?.memoLog ?? []);
     setLoanRecords(source?.loanRecords ?? []);
     setAttachedFiles(source?.attachedFiles ?? []);
