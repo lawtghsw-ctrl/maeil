@@ -558,3 +558,69 @@ test('late completion and stale button handlers cannot cross account/firm or cur
     assert.equal(callGroups(h).length, 0);
   } finally { h.close(); }
 });
+
+test('external advertising is the rightmost source tab and filters counts without reclassifying existing other or automatic Meta leads',()=>{
+  const h=createHarness(current);
+  try{
+    const original=h.store.leads[0];
+    h.store.leads=[
+      {...original,id:'external-new',source:'외부광고',detailStage:'신규디비'},
+      {...original,id:'external-consult',source:' 외부광고 ',detailStage:'상담'},
+      {...original,id:'other',source:'기타',adName:'외부광고 캠페인',sourceSheet:'Raw2'},
+      {...original,id:'unknown',source:'외부 제휴 채널'},
+      {...original,id:'unset',source:undefined,sourceSheet:undefined},
+      {...original,id:'automatic-meta',source:undefined,sourceSheet:'Raw2'},
+    ];
+    const before=clean(h.store.leads);h.refresh();
+    const external=()=>hostNodes(h,'button').find(button=>hostText(button)==='외부광고 2건');
+    assert.ok(external());
+    const labels=external().parent.children.filter(node=>node.type==='button').map(node=>hostText(node).replace(/ \d+건$/,''));
+    assert.deepEqual(labels,['전체','메타','네이버','구글','유튜브','인스타그램','쓰레드','지인소개','기타','외부광고']);
+    assert.equal(h.snapshot().sourceCounts.외부광고,2);assert.equal(h.snapshot().sourceCounts.기타,3);assert.equal(h.snapshot().sourceCounts.메타,1);
+    h.set({stage:'부재',page:4});renderer.act(()=>external().props.onClick());
+    assert.deepEqual(h.snapshot().rowIds.slice().sort(),['external-consult','external-new']);
+    assert.equal(h.snapshot().stageCounts.신규디비,1);assert.equal(h.snapshot().stageCounts.상담,1);
+    assert.equal(hostNodes(h,'nav')[0].props['data-page'],1);
+    renderer.act(()=>external().props.onClick());assert.equal(h.snapshot().rowIds.length,6);
+    renderer.act(()=>hostNodes(h,'button').find(button=>hostText(button)==='기타 3건').props.onClick());
+    assert.deepEqual(h.snapshot().rowIds.slice().sort(),['other','unknown','unset']);
+    assert.deepEqual(clean(h.store.leads),before);assert.deepEqual(h.writes,[]);
+  }finally{h.close();}
+});
+
+test('external advertising counts and results obey the existing staff visibility scope',()=>{
+  const h=createHarness(current,{rights:['db.view','db.view_consultation']});
+  try{
+    const original=h.store.leads[0];
+    h.store.leads=[
+      {...original,id:'own-external',source:'외부광고',assignedStaff:'담당A',detailStage:'상담'},
+      {...original,id:'other-external',source:'외부광고',assignedStaff:'담당B',detailStage:'상담'},
+      {...original,id:'own-other',source:'기타',assignedStaff:'담당A',detailStage:'상담'},
+    ];
+    const before=clean(h.store.leads);h.refresh();
+    assert.equal(h.snapshot().sourceCounts.외부광고,1);assert.equal(h.snapshot().sourceCounts.기타,1);
+    renderer.act(()=>hostNodes(h,'button').find(button=>hostText(button)==='외부광고 1건').props.onClick());
+    assert.deepEqual(h.snapshot().rowIds,['own-external']);
+    h.set({query:'other-external'});assert.deepEqual(h.snapshot().rowIds,[]);
+    assert.deepEqual(clean(h.store.leads),before);assert.deepEqual(h.writes,[]);
+  }finally{h.close();}
+});
+
+test('manual lead creation offers external advertising after other and submits that exact source only for the new lead',()=>{
+  const h=createHarness(current);
+  try{
+    const before=clean(h.store.leads);h.set({add:true});
+    const modal=h.view.root.findByProps({'data-modal':'DB 수기 추가'});
+    const source=modal.findAllByType('select').find(node=>node.findAllByType('option').some(option=>option.props.value==='외부광고'));
+    assert.ok(source);assert.deepEqual(source.findAllByType('option').slice(-2).map(option=>option.props.value),['기타','외부광고']);
+    renderer.act(()=>{
+      modal.findAllByType('input').find(node=>node.props.placeholder==='고객명').props.onChange({target:{value:'합성 외부광고 고객'}});
+      modal.findAllByType('input').find(node=>node.props.placeholder==='010-0000-0000').props.onChange({target:{value:'000-0000-0000'}});
+      source.props.onChange({target:{value:'외부광고'}});
+    });
+    renderer.act(()=>modal.findAllByType('button').find(button=>hostText(button)==='추가').props.onClick());
+    assert.equal(h.writes.length,1);assert.equal(h.writes[0][0],'add');
+    assert.equal(h.writes[0][1].source,'외부광고');assert.equal(h.writes[0][1].assignedStaff,'담당A');
+    assert.deepEqual(clean(h.store.leads),before);
+  }finally{h.close();}
+});

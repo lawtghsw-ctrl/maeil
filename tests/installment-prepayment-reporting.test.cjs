@@ -187,7 +187,7 @@ test('actual dashboard calendar shows partial prepayment open with 200k remainde
     payment('unconfirmed-zero', { dueDate: '2026-11-22', amount: 0, actualPaidAmount: undefined }),
     payment('future', { dueDate: '2026-12-20' })];
   const mockStore = { cases: [record()], clients: [client], installments: rows, leads: [], scheduleItems: [], isAdmin: true,
-    currentStaff: 'A', workStaffNames: ['A'], profile: { role: 'admin', platformRole: 'firm_admin' }, superAdminFirmScope: null, firmDirectory: [], can: () => true };
+    currentStaff: 'A', workStaffNames: ['A'], profile: { id: 'synthetic-manager', isActive: true, lawFirmId: firmId, role: 'admin', platformRole: 'firm_admin' }, superAdminFirmScope: null, firmDirectory: [], can: () => true };
   const local = loader({
     'next/link': { __esModule: true, default: ({ children }) => React.createElement('a', null, children) },
     'lucide-react': new Proxy({}, { get: () => () => null }),

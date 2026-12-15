@@ -37,7 +37,7 @@ function fixture() {
 }
 function harness(options = {}) {
   const cache = new Map();
-  const state = { ...fixture(), leads: [], profile: { ...profile, ...options.profile }, isAdmin: true, currentStaff: options.currentStaff ?? '전체', can: name => !options.denied?.includes(name), workStaffNames: ['본인', '타인'], firmDirectory: [], superAdminFirmScope: options.superAdminFirmScope ?? null };
+  const state = { ...fixture(), leads: [], profile: { ...profile, ...options.profile }, isAdmin: options.isAdmin ?? true, currentStaff: options.currentStaff ?? '전체', can: name => !options.denied?.includes(name), workStaffNames: ['본인', '타인', '범위 미검증'], staffDirectory: options.staffDirectory ?? [], firmDirectory: [], superAdminFirmScope: options.superAdminFirmScope ?? null };
   const host = tag => ({ children, ...props }) => React.createElement(tag, props, children);
   function load(file) {
     if (cache.has(file)) return cache.get(file).exports;
@@ -55,7 +55,7 @@ function harness(options = {}) {
       if (name === '@/components/ui/DateRangePicker') return { DateRangePicker: () => null };
       if (name === '@/components/ui/KpiCard') return { KpiCard: () => null };
       if (name === '@/components/analytics/SupplyRetainerConversion') return { SupplyRetainerConversion: () => null };
-      if (name === '@/components/charts/MonthCalendar') return { MonthCalendar: host('calendar') };
+      if (name === '@/components/charts/MonthCalendar') return options.realCalendar ? load('components/charts/MonthCalendar.tsx') : { MonthCalendar: host('calendar') };
       if (name.startsWith('@/') || name.startsWith('.')) {
         const relative = name.startsWith('@/') ? name.slice(2) : path.posix.join(path.posix.dirname(file), name);
         return load(relative + (fs.existsSync(path.join(root, relative + '.tsx')) ? '.tsx' : '.ts'));
@@ -149,6 +149,98 @@ test('missing identity, inactive account, unknown owner and other-firm data fail
   assert.equal(select({ ...profile, staffName: undefined, displayName: '본인' }, fixture()).installments.length, 3);
 });
 
+const calendarPermissions = { 'dashboard.calendar_all': true, 'cases.view_all': true };
+test('staff calendar-wide access requires the explicit new capability and existing all-contract access', () => {
+  const h = harness(), { dashboardCalendarData: select, canViewAllDashboardCalendars: permitted } = h.load('lib/dashboard-calendar.ts');
+  for (const permissions of [{ 'cases.view_all': true }, { 'dashboard.calendar_all': true }, { ...calendarPermissions, 'staff.writer': true }, {}]) {
+    const actor = { ...profile, permissions };
+    assert.equal(permitted(actor), false);
+    assert.deepEqual(Array.from(select(actor, fixture(), null, '타인').installments, item => item.id), ['paid', 'early', 'expected']);
+  }
+  const actor = { ...profile, permissions: calendarPermissions }, data = fixture(), before = JSON.stringify(data);
+  assert.equal(permitted(actor), true);
+  assert.deepEqual(Array.from(select(actor, data).installments, item => item.id), ['paid', 'early', 'expected', 'other-payment']);
+  assert.deepEqual(Array.from(select(actor, data).scheduleItems, item => item.id), ['court', 'reservation', 'other-schedule', 'other-reservation']);
+  const other = select(actor, data, { id: 'firm-b' }, '타인');
+  assert.deepEqual(Array.from(other.installments, item => item.id), ['other-payment']);
+  assert.deepEqual(Array.from(other.scheduleItems, item => item.id), ['other-schedule', 'other-reservation']);
+  assert.equal(select(actor, data, null, '미등록 담당자').installments.length, 0);
+  assert.equal(select(actor, data, null, '미등록 담당자').scheduleItems.length, 0);
+  for (const patch of [{ isActive: false }, { id: '' }, { lawFirmId: undefined }]) {
+    assert.equal(permitted({ ...actor, ...patch }), false);
+    assert.equal(select({ ...actor, ...patch }, data).installments.length, 0);
+  }
+  const admin = { ...actor, role: 'admin', platformRole: 'firm_admin' };
+  assert.equal(select(admin, data).scheduleItems.length, 7);
+  assert.deepEqual(Array.from(select(admin, data, null, '타인').scheduleItems, item => item.id), ['other-schedule', 'other-reservation']);
+  assert.equal(JSON.stringify(data), before);
+});
+
+test('the calendar capability defaults off, adds only required prerequisites, and follows explicit revocation', () => {
+  const h = harness(), model = h.load('lib/permissions.ts');
+  const enabled = model.normalizePermissions({ 'dashboard.calendar_all': true, 'sms.view': true });
+  assert.deepEqual(JSON.parse(JSON.stringify(enabled)), { 'dashboard.calendar_all': true, 'sms.view': true, 'dashboard.view': true, 'cases.view_all': true, 'cases.view': true });
+  for (const key of ['cases.view_all', 'cases.view', 'dashboard.view']) {
+    const revoked = model.setPermissionSelection(enabled, [key], false);
+    assert.equal(revoked['dashboard.calendar_all'], false, key);
+    assert.equal(revoked[key], false, key);
+    assert.equal(revoked['sms.view'], true);
+  }
+  assert.notEqual(model.DEFAULT_STAFF_PERMISSIONS['dashboard.calendar_all'], true);
+  assert.notEqual(model.WRITING_STAFF_PERMISSIONS['dashboard.calendar_all'], true);
+  for (const preset of model.PERMISSION_PRESETS) assert.notEqual(preset.permissions['dashboard.calendar_all'], true, preset.id);
+  const writer = model.normalizePermissions({ ...calendarPermissions, 'staff.writer': true });
+  assert.deepEqual(JSON.parse(JSON.stringify(writer)), JSON.parse(JSON.stringify(model.WRITING_STAFF_PERMISSIONS)));
+});
+
+test('eligible staff can choose all or one assignee; both calendars and totals follow the filter without changing top KPIs', async () => {
+  const h = harness({ isAdmin: false, currentStaff: '본인', denied: ['dashboard.company_metrics'], profile: { permissions: calendarPermissions }, staffDirectory: [
+    { ...profile, id: 'registered', staffName: '등록직원' },
+    { ...profile, id: 'foreign', staffName: '외부직원', lawFirmId: 'firm-b' },
+    { ...profile, id: 'inactive', staffName: '비활성직원', isActive: false },
+    { ...profile, id: 'unstamped', staffName: '소속미상', lawFirmId: undefined },
+  ] });
+  h.state.clients.find(client => client.id === 'foreign').assignedStaff = '외부고객 담당자';
+  const before = JSON.stringify(h.state), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+  let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+  const picker = () => tree.root.findByProps({ 'aria-label': '달력 담당자' });
+  const choose = staff => act(async () => picker().props.onChange({ target: { value: staff } }));
+  const calendars = () => tree.root.findAllByType('calendar');
+  const contractCard = () => text(tree.root.findAllByType('section').find(node => text(node).includes('전체 수임 · 계약일')));
+  try {
+    assert.equal(picker().props.value, '');
+    const names = picker().findAllByType('option').map(option => option.props.value);
+    assert.deepEqual(new Set(names), new Set(['', '본인', '타인', '등록직원']));
+    assert.deepEqual({ ...calendars()[0].props.summary }, { paid: 150, expected: 9450, total: 9600 });
+    const card = contractCard(); assert.match(card, /1건/);
+    await choose('타인');
+    assert.deepEqual(Array.from(calendars()[0].props.items, item => item.id), ['other-payment']);
+    assert.deepEqual({ ...calendars()[0].props.summary }, { paid: 0, expected: 9000, total: 9000 });
+    assert.deepEqual(Array.from(calendars()[1].props.items, item => item.id), ['other-schedule', 'other-reservation']);
+    assert.equal(contractCard(), card);
+    await choose('본인');
+    assert.deepEqual({ ...calendars()[0].props.summary }, { paid: 150, expected: 450, total: 600 });
+    await choose('등록직원'); assert.ok(calendars().every(calendar => calendar.props.items.length === 0));
+    await choose('범위 미검증'); assert.equal(picker().props.value, '');
+    assert.equal(calendars()[0].props.items.length, 4);
+    await choose('타인');
+    h.state.profile = { ...h.state.profile, permissions: { 'cases.view_all': true } };
+    await act(async () => tree.update(React.createElement(Component)));
+    assert.equal(tree.root.findAllByProps({ 'aria-label': '달력 담당자' }).length, 0);
+    assert.deepEqual(Array.from(calendars()[0].props.items, item => item.id), ['paid', 'early', 'expected']);
+    h.state.profile = { ...h.state.profile, permissions: calendarPermissions };
+    await act(async () => tree.update(React.createElement(Component)));
+    assert.equal(picker().props.value, '', 'restoring access must not restore the previous person filter');
+    assert.equal(calendars()[0].props.items.length, 4);
+    h.state.profile = { ...h.state.profile, permissions: { 'dashboard.calendar_all': true } };
+    await act(async () => tree.update(React.createElement(Component)));
+    assert.equal(tree.root.findAllByProps({ 'aria-label': '달력 담당자' }).length, 0);
+    assert.deepEqual(Array.from(calendars()[0].props.items, item => item.id), ['paid', 'early', 'expected']);
+  } finally { act(() => tree.unmount()); }
+  h.state.profile = { ...profile, permissions: calendarPermissions };
+  assert.equal(JSON.stringify(h.state), before, 'only synthetic authentication changes were made; source data remains identical');
+});
+
 test('calendar permissions and finance visibility continue to govern cards and detail links', async () => {
   const h = harness({ denied: ['dashboard.finance', 'cases.view'] }), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
   let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
@@ -161,6 +253,38 @@ test('calendar permissions and finance visibility continue to govern cards and d
 });
 
 const pointer = () => ({ currentTarget: { getBoundingClientRect: () => ({ right: 200, left: 100, top: 100 }) }, stopPropagation() {} });
+test('changing a calendar filter, capability, authenticated account or tenant immediately clears pinned customer details', async () => {
+  const h = harness({ realCalendar: true, profile: { permissions: calendarPermissions } }), Component = h.load('components/dashboard/FirmDashboard.tsx').default;
+  let tree; await act(async () => { tree = Renderer.create(React.createElement(Component)); });
+  const picker = () => tree.root.findByProps({ 'aria-label': '달력 담당자' });
+  const choose = staff => act(async () => picker().props.onChange({ target: { value: staff } }));
+  const pin = () => act(async () => tree.root.findAll(node => typeof node.props['aria-label'] === 'string' && node.props['aria-label'].startsWith('2026-12-03 일정 ') && !node.props.disabled)[0].props.onClick(pointer()));
+  const dialogs = () => tree.root.findAllByProps({ role: 'dialog' });
+  const update = () => act(async () => tree.update(React.createElement(Component)));
+  try {
+    await pin(); assert.equal(dialogs().length, 1);
+    await choose('타인'); assert.equal(dialogs().length, 0);
+    await pin(); assert.match(text(dialogs()[0]), /other/);
+    h.state.profile = { ...h.state.profile, permissions: { 'cases.view_all': true } };
+    await update(); assert.equal(dialogs().length, 0);
+    assert.doesNotMatch(text(tree.toJSON()), /other/);
+    h.state.profile = { ...h.state.profile, permissions: calendarPermissions };
+    await update(); assert.equal(picker().props.value, '');
+    await choose('타인'); await pin();
+    h.state.profile = { ...h.state.profile, id: 'another-authorized-user' };
+    await update(); assert.equal(dialogs().length, 0); assert.equal(picker().props.value, '');
+    await choose('타인'); await pin();
+    h.state.profile = { ...h.state.profile, lawFirmId: 'firm-b' };
+    await update(); assert.equal(dialogs().length, 0); assert.equal(picker().props.value, '');
+    assert.deepEqual(picker().findAllByType('option').map(option => option.props.value), ['', '본인']);
+    assert.doesNotMatch(text(tree.toJSON()), /other/);
+    await pin();
+    h.state.profile = { ...h.state.profile, isActive: false };
+    await update(); assert.equal(dialogs().length, 0);
+    assert.equal(tree.root.findAllByProps({ 'aria-label': '달력 담당자' }).length, 0);
+  } finally { act(() => tree.unmount()); }
+});
+
 test('hover stays a preview; pinning exposes the actual client-detail link and supports close and keyboard date buttons', async () => {
   const h = harness(), Calendar = h.load('components/charts/MonthCalendar.tsx').MonthCalendar;
   const item = { id: 'receipt', date: '2026-12-03', label: '본인 의뢰인', href: '/cases/mine-case', sub: '계약금', done: false, amount: 100 };

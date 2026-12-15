@@ -309,6 +309,7 @@ export const LEAD_SOURCE_OPTIONS = [
   "쓰레드",
   "지인소개",
   "기타",
+  "외부광고",
 ] as const;
 export type LeadSource = (typeof LEAD_SOURCE_OPTIONS)[number];
 

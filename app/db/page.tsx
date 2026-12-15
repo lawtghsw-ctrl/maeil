@@ -149,12 +149,13 @@ function leadStageRowStyle(lead: DbLead) {
   };
 }
 
-// DB 유입경로 상단 필터는 현재 운영에 필요한 8개 분류만 사용합니다.
+// DB 유입경로 상단 필터는 LEAD_SOURCE_OPTIONS의 운영 분류를 사용합니다.
 // 기존 데이터에 저장된 예전 세부 명칭도 새 분류로 자동 묶어서 과거 DB가 필터에서 누락되지 않게 합니다.
 function leadSourceCategory(lead: DbLead): LeadSource {
   const raw = String(lead.source ?? "").trim().toLowerCase();
 
   if (raw) {
+    if (raw === "외부광고") return "외부광고";
     if (raw === "메타" || raw.includes("메타") || raw.includes("facebook") || raw.includes("페이스북")) return "메타";
     if (raw === "네이버" || raw.includes("네이버")) return "네이버";
     if (raw === "구글" || raw.includes("google") || raw.includes("구글")) return "구글";

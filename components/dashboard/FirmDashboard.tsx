@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CalendarClock, CheckCircle2, CircleDollarSign, FileSignature, PhoneCall, PhoneMissed, UserPlus } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { firstByKey } from "@/lib/list-indexes";
-import { dashboardCalendarData } from "@/lib/dashboard-calendar";
+import { canViewAllDashboardCalendars, dashboardCalendarData } from "@/lib/dashboard-calendar";
 import { isReceiptStatus, installmentRemainingAmount } from "@/lib/installment-payment";
 import { DB_LEAD_DEFAULT_STAGE_BY_STATUS, type DbLead } from "@/lib/types";
 import { checkCallWarning, dailyContactThreshold, checkPeriodicContactWarning, kstDateStr } from "@/lib/consultation";
@@ -41,12 +41,27 @@ function leadNeedsContact(lead:DbLead,today:string){if(lead.convertedClientId)re
 function settingsForFirm(map:Record<string,ManagementSettings>,firmId?:string,fallback?:ManagementSettings){return firmId&&map[firmId]?map[firmId]:(fallback||DEFAULT_MANAGEMENT_SETTINGS)}
 
 export default function FirmDashboard(){
-  const {clients,cases,installments,scheduleItems,leads,isAdmin,currentStaff,can,profile,superAdminFirmScope,workStaffNames,firmDirectory}=useStore();
-  const calendarData=useMemo(()=>dashboardCalendarData(profile,{cases,clients,installments,scheduleItems},superAdminFirmScope),[profile,cases,clients,installments,scheduleItems,superAdminFirmScope]);
+  const {clients,cases,installments,scheduleItems,leads,isAdmin,currentStaff,can,profile,superAdminFirmScope,workStaffNames,firmDirectory,staffDirectory=[]}=useStore();
+  const allCalendars=canViewAllDashboardCalendars(profile);
+  const calendarAccountScope=JSON.stringify([profile?.id,profile?.lawFirmId,profile?.staffName,profile?.displayName,profile?.isActive,profile?.role,profile?.platformRole,superAdminFirmScope?.id,allCalendars]);
+  const [calendarFilter,setCalendarFilter]=useState<{scope:string;staff:string}|null>(null);
+  // Derive a safe default during the scope-changing render; the effect also
+  // discards the old choice so switching back cannot restore a stale filter.
+  useEffect(()=>setCalendarFilter(null),[calendarAccountScope]);
+  const allCalendarData=useMemo(()=>dashboardCalendarData(profile,{cases,clients,installments,scheduleItems},superAdminFirmScope),[profile,cases,clients,installments,scheduleItems,superAdminFirmScope]);
+  const calendarStaffNames=useMemo(()=>{
+    if(!allCalendars)return [];
+    const superAdmin=profile?.platformRole==="super_admin";
+    const firmId=superAdmin?superAdminFirmScope?.id:profile?.lawFirmId;
+    const directory=staffDirectory.filter(person=>person.isActive&&person.isWorkStaff&&!!person.lawFirmId&&(firmId?person.lawFirmId===firmId:superAdmin));
+    return Array.from(new Set([...directory.map(person=>person.staffName||person.displayName),...allCalendarData.cases.map(record=>record.assignedStaff),...allCalendarData.clients.map(client=>client.assignedStaff)].map(name=>name?.trim()).filter((name):name is string=>!!name&&name!=="전체"))).sort((a,b)=>a.localeCompare(b,"ko"));
+  },[allCalendars,profile?.platformRole,profile?.lawFirmId,superAdminFirmScope?.id,staffDirectory,allCalendarData]);
+  const selectedCalendarStaff=allCalendars&&calendarFilter?.scope===calendarAccountScope&&calendarStaffNames.includes(calendarFilter.staff)?calendarFilter.staff:"";
+  const calendarData=useMemo(()=>selectedCalendarStaff?dashboardCalendarData(profile,{cases,clients,installments,scheduleItems},superAdminFirmScope,selectedCalendarStaff):allCalendarData,[profile,cases,clients,installments,scheduleItems,superAdminFirmScope,selectedCalendarStaff,allCalendarData]);
   const caseById=useMemo(()=>firstByKey(calendarData.cases,c=>c.id),[calendarData.cases]);
   const clientById=useMemo(()=>firstByKey(calendarData.clients,client=>client.id),[calendarData.clients]);
   const calendarCaseByClient=useMemo(()=>firstByKey(calendarData.cases,c=>c.clientId),[calendarData.cases]);
-  const calendarScope=JSON.stringify([profile?.id,profile?.lawFirmId,profile?.staffName,profile?.displayName,profile?.isActive,profile?.role,profile?.platformRole,superAdminFirmScope?.id]);
+  const calendarScope=JSON.stringify([calendarAccountScope,selectedCalendarStaff]);
   const manager=isManagerProfile(profile);const {globalSuperView,effectiveFirmId,activeSettings,settingsByFirm,loading:settingsLoading,error:settingsError}=useManagementSettings(profile,superAdminFirmScope,workStaffNames);
   const init=monthRange();const[start,setStart]=useState(init.start);const[end,setEnd]=useState(init.end);const[paymentMonth,setPaymentMonth]=useState(init.start.slice(0,7));const[hearingMonth,setHearingMonth]=useState(init.start.slice(0,7));const today=kstDateStr();
   const supply=useFirmSupply(effectiveFirmId,start,end,manager);
@@ -119,6 +134,6 @@ export default function FirmDashboard(){
 
     <Card className="mt-4 overflow-hidden"><div className="flex items-center justify-between border-b px-5 py-4"><div className="text-sm font-black">오늘의 투두</div><Link href="/db" className="text-xs font-bold text-blue-700">DB관리 열기</Link></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr>{["구분",...(globalSuperView?["로펌"]:[]),"고객명","연락처","담당자","예약/상태","메모"].map(h=><th key={h} className="px-4 py-3 text-left">{h}</th>)}</tr></thead><tbody>{todos.map(({kind,lead})=><tr key={`${kind}-${lead.id}`} className="border-t"><td className="px-4 py-3"><span className="rounded-md bg-blue-50 px-2 py-1 text-[11px] font-bold text-blue-700">{kind}</span></td>{globalSuperView&&<td className="px-4 py-3 text-xs text-violet-700">{lead._lawFirmName??"-"}</td>}<td className="px-4 py-3 font-bold">{lead.name}</td><td className="px-4 py-3">{lead.phone}</td><td className="px-4 py-3">{lead.assignedStaff}</td><td className="px-4 py-3">{lead.reservationAt?.replace("T"," ")??stageOf(lead)}</td><td className="max-w-[320px] truncate px-4 py-3 text-slate-500">{lead.memo||"-"}</td></tr>)}{!todos.length&&<tr><td colSpan={globalSuperView?7:6} className="px-4 py-10 text-center text-slate-400">현재 투두가 없습니다.</td></tr>}</tbody></table></div></Card>
 
-    {(can("dashboard.installment_calendar")||can("dashboard.schedule_calendar"))&&<div className="mt-4 grid gap-4 xl:grid-cols-2">{can("dashboard.installment_calendar")&&<MonthCalendar key={`payment:${calendarScope}`} title="분납 캘린더" month={paymentMonth} onMonthChange={setPaymentMonth} items={paymentItems} tone="blue" summary={can("dashboard.finance")?paymentSummary:undefined}/>} {can("dashboard.schedule_calendar")&&<MonthCalendar key={`hearing:${calendarScope}`} title="기일·제출기한 캘린더" month={hearingMonth} onMonthChange={setHearingMonth} items={hearingItems} tone="amber"/>}</div>}
+    {(can("dashboard.installment_calendar")||can("dashboard.schedule_calendar"))&&<div className="mt-4">{allCalendars&&<div className="mb-3 flex flex-wrap items-center gap-2"><label htmlFor="dashboard-calendar-staff" className="text-sm font-bold text-slate-600">달력 담당자</label><select id="dashboard-calendar-staff" aria-label="달력 담당자" value={selectedCalendarStaff} onChange={e=>setCalendarFilter({scope:calendarAccountScope,staff:e.target.value})} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm"><option value="">전체 담당자</option>{calendarStaffNames.map(staff=><option key={staff} value={staff}>{staff}</option>)}</select></div>}<div className="grid gap-4 xl:grid-cols-2">{can("dashboard.installment_calendar")&&<MonthCalendar key={`payment:${calendarScope}`} title="분납 캘린더" month={paymentMonth} onMonthChange={setPaymentMonth} items={paymentItems} tone="blue" summary={can("dashboard.finance")?paymentSummary:undefined}/>} {can("dashboard.schedule_calendar")&&<MonthCalendar key={`hearing:${calendarScope}`} title="기일·제출기한 캘린더" month={hearingMonth} onMonthChange={setHearingMonth} items={hearingItems} tone="amber"/>}</div></div>}
   </>
 }
